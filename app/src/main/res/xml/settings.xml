@@ -486,6 +486,12 @@
             app:useSimpleSummaryProvider="true"
             app:iconSpaceReserved="true" />
 
+        <Preference
+            android:key="key_archive_password_manager"
+            android:title="@string/om_archive_password_manager_title"
+            android:summary="@string/om_archive_password_manager_summary"
+            app:iconSpaceReserved="true" />
+
         <EditTextPreference
             android:key="@string/pref_key_custom_openmanager_dir"
             android:title="@string/settings_custom_openmanager_dir_title"

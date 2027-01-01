@@ -53,6 +53,7 @@ private val extensionToMimeTypeOverrideMap = mapOf(
     "ar" to "application/x-archive",
     "jar" to "application/java-archive",
     "zip" to "application/zip",
+    "dzip" to "application/x-dzip",
     "gz" to "application/gzip",
     "xz" to "application/x-xz",
     // Databases

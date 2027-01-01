@@ -23,4 +23,9 @@
     <string name="om_archive_split_size_error">Nhập kích thước từ 64 KB đến 1 TB</string>
     <string name="om_archive_split_too_many_format">Sẽ cần hơn %1$d phần: hãy chọn kích thước lớn hơn</string>
     <string name="om_archive_7z_encrypted_remote">Tệp 7z này được mã hóa và chỉ mở được từ bộ nhớ điện thoại. Hãy sao chép nó vào điện thoại trước.</string>
+    <string name="om_archive_password_manager_title">Trình quản lý mật khẩu</string>
+    <string name="om_archive_password_manager_summary">Quản lý mật khẩu đã lưu để tự động thử khi giải nén tệp được mã hóa</string>
+    <string name="om_archive_password_manager_message">Nhập mỗi mật khẩu trên một dòng. Các mật khẩu được thử lần lượt từ trên xuống dưới. Bạn chỉ cần nhập mật khẩu nếu không có mật khẩu nào đúng. Bạn có thể sửa, xóa hoặc di chuyển các dòng để sắp xếp danh sách. Các dòng trống và mật khẩu trùng lặp sẽ bị bỏ qua, còn dấu cách trong mật khẩu được giữ nguyên. Mật khẩu được mã hóa trên thiết bị này và không có trong bản sao lưu cài đặt.</string>
+    <string name="om_archive_password_manager_show">Hiện mật khẩu</string>
+    <string name="om_archive_password_manager_save_error">Không thể lưu mật khẩu một cách an toàn. Các thay đổi chưa được lưu.</string>
 </resources>

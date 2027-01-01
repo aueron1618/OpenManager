@@ -23,4 +23,9 @@
     <string name="om_archive_split_size_error">Введите размер от 64 КБ до 1 ТБ</string>
     <string name="om_archive_split_too_many_format">Потребуется томов больше, чем %1$d: выберите больший размер тома</string>
     <string name="om_archive_7z_encrypted_remote">Этот 7z зашифрован, его можно открыть только из памяти телефона. Сначала скопируйте его на телефон.</string>
+    <string name="om_archive_password_manager_title">Менеджер паролей</string>
+    <string name="om_archive_password_manager_summary">Управление паролями, которые автоматически проверяются при распаковке зашифрованных архивов</string>
+    <string name="om_archive_password_manager_message">Введите по одному паролю в каждой строке. Приложение проверяет их сверху вниз и просит ввести пароль, только если ни один не подошёл. Строки можно редактировать, удалять и перемещать. Пустые строки и повторы игнорируются, а пробелы в паролях сохраняются. Пароли хранятся на этом устройстве в зашифрованном виде и не входят в резервные копии настроек.</string>
+    <string name="om_archive_password_manager_show">Показать пароли</string>
+    <string name="om_archive_password_manager_save_error">Не удалось безопасно сохранить пароли. Изменения не сохранены.</string>
 </resources>

@@ -71,6 +71,7 @@ private val mimeTypeToIconMap = mapOf(
     "application/x-cpio" to MimeTypeIcon.ARCHIVE,
     "application/x-deb" to MimeTypeIcon.ARCHIVE,
     "application/x-debian-package" to MimeTypeIcon.ARCHIVE,
+    "application/x-dzip" to MimeTypeIcon.ARCHIVE,
     "application/x-gtar" to MimeTypeIcon.ARCHIVE,
     "application/x-gtar-compressed" to MimeTypeIcon.ARCHIVE,
     "application/x-gzip" to MimeTypeIcon.ARCHIVE,

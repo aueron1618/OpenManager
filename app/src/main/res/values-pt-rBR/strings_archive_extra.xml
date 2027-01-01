@@ -23,4 +23,9 @@
     <string name="om_archive_split_size_error">Digite um tamanho de 64 KB a 1 TB</string>
     <string name="om_archive_split_too_many_format">Seriam necessárias mais de %1$d partes: escolha um tamanho maior</string>
     <string name="om_archive_7z_encrypted_remote">Este 7z está criptografado e só pode ser aberto no armazenamento do telefone. Copie-o primeiro para o telefone.</string>
+    <string name="om_archive_password_manager_title">Gerenciador de senhas</string>
+    <string name="om_archive_password_manager_summary">Gerencie as senhas salvas que são testadas automaticamente ao extrair arquivos criptografados</string>
+    <string name="om_archive_password_manager_message">Digite uma senha por linha. As senhas são testadas de cima para baixo. Só será preciso digitar uma senha se nenhuma funcionar. Edite, exclua ou mova as linhas para organizar a lista. Linhas vazias e senhas repetidas são ignoradas, mas os espaços nas senhas são preservados. As senhas ficam criptografadas neste dispositivo e não são incluídas nos backups das configurações.</string>
+    <string name="om_archive_password_manager_show">Mostrar senhas</string>
+    <string name="om_archive_password_manager_save_error">Não foi possível salvar as senhas com segurança. As alterações não foram salvas.</string>
 </resources>

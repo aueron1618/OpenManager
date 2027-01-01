@@ -18,7 +18,7 @@ package me.zhanghai.android.files.provider.archive.archiver
 object SplitNames {
     /** What a numbered file has to be a piece of: "movie.mp4.001" is not an archive. */
     private val ARCHIVE_EXTENSIONS = setOf(
-        "7z", "om", "zip", "rar", "tar", "tgz", "tbz2", "txz", "gz", "bz2", "xz", "zst"
+        "7z", "om", "zip", "dzip", "rar", "tar", "tgz", "tbz2", "txz", "gz", "bz2", "xz", "zst"
     )
 
     internal const val MAX_VOLUMES = 10_000

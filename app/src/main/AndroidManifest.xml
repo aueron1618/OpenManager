@@ -298,6 +298,7 @@
                 <data android:mimeType="application/x-cpio" />
                 <data android:mimeType="application/x-deb" />
                 <data android:mimeType="application/x-debian-package" />
+                <data android:mimeType="application/x-dzip" />
                 <data android:mimeType="application/x-gtar" />
                 <data android:mimeType="application/x-gtar-compressed" />
                 <data android:mimeType="application/x-java-archive" />

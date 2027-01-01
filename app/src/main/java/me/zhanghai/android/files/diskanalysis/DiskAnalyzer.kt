@@ -22,7 +22,7 @@ enum class FileCategory(private val extensions: String) {
     AUDIO("mp3 m4a aac flac wav ogg oga opus wma amr mid midi ape aiff alac m4b mka ac3 dts"),
     DOCUMENTS("pdf doc docx xls xlsx ppt pptx odt ods odp txt md rtf csv epub mobi azw3 fb2 djvu html htm xml json log chm wps"),
     APK("apk apks apkm xapk aab"),
-    ARCHIVES("zip rar 7z tar gz tgz bz2 tbz2 xz txz zst lz4 lzma br cab iso img jar obb"),
+    ARCHIVES("zip dzip rar 7z tar gz tgz bz2 tbz2 xz txz zst lz4 lzma br cab iso img jar obb"),
     OTHER("");
 
     companion object {

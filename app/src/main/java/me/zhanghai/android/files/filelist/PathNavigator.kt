@@ -13,7 +13,7 @@ import me.zhanghai.android.files.util.valueCompat
 
 object PathNavigator {
     private val ARCHIVE_EXTENSIONS = setOf(
-        "zip", "apk", "jar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "lz4", "7z", "om", "rar", "iso"
+        "zip", "dzip", "apk", "jar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "lz4", "7z", "om", "rar", "iso"
     )
 
     /** The folder with the data of this app: "com.y.om" is not an .om archive. */

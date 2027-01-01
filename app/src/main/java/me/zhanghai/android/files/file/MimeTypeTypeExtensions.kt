@@ -28,6 +28,7 @@ private val supportedArchiveMimeTypes = mutableListOf(
     "application/x-cpio",
     "application/x-deb",
     "application/x-debian-package",
+    "application/x-dzip",
     "application/x-gtar",
     "application/x-gtar-compressed",
     "application/x-iso9660-image",

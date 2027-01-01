@@ -5,6 +5,7 @@
 
 package me.zhanghai.android.files.provider.archive
 
+import android.content.Context
 import android.os.Parcel
 import android.os.Parcelable
 import java8.nio.file.ClosedFileSystemException
@@ -19,6 +20,7 @@ import java8.nio.file.WatchService
 import java8.nio.file.attribute.UserPrincipalLookupService
 import java8.nio.file.spi.FileSystemProvider
 import me.zhanghai.android.files.coil.ArchiveThumbnailPolicy
+import me.zhanghai.android.files.settings.ArchivePasswordStore
 import me.zhanghai.android.files.provider.archive.archiver.ArchiveReader
 import me.zhanghai.android.files.provider.archive.archiver.ForwardEntryReader
 import me.zhanghai.android.files.provider.archive.archiver.ReadArchive
@@ -123,6 +125,17 @@ internal class ArchiveFileSystem(
         synchronized(stateLock) {
             ensureOpen()
             passwords += password
+        }
+    }
+
+    /** Called only after a password failure; keep the chosen password for the whole archive. */
+    fun trySavedPassword(context: Context): Boolean {
+        val saved = ArchivePasswordStore.list(context)
+        return synchronized(stateLock) {
+            ensureOpen()
+            val next = nextSavedPassword(saved, passwords) ?: return false
+            passwords += next
+            true
         }
     }
 

@@ -1905,7 +1905,9 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
     }
 
     private suspend fun enterArchivePassword(exception: ArchivePasswordRequiredException): Boolean =
-        suspendCoroutine { continuation ->
+        if (withContext(Dispatchers.IO) { exception.trySavedPassword(requireContext()) }) {
+            true
+        } else suspendCoroutine { continuation ->
             startActivity(exception.getUserAction(continuation, requireContext()).intent)
         }
 

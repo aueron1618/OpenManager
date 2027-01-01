@@ -87,11 +87,17 @@ class ReadArchive : Closeable {
 
     @Throws(ArchiveException::class)
     constructor(channel: SeekableByteChannel, passwords: List<String>) {
+        val dzip = channel as? DzipChannel
         var successful = false
         try {
             Archive.setCharset(archive, StandardCharsets.UTF_8.name().toByteArray())
-            Archive.readSupportFilterAll(archive)
-            ArchiveSecurityManager.configureSecureFormats(archive)
+            if (dzip != null) {
+                // The translated records can only be ZIP. Never accept a raw "data" fallback.
+                Archive.readSupportFormatZip(archive)
+            } else {
+                Archive.readSupportFilterAll(archive)
+                ArchiveSecurityManager.configureSecureFormats(archive)
+            }
             Archive.readSetCallbackData(archive, null)
             val buffer = ByteBuffer.allocateDirect(ReadAhead.MAX_SIZE)
             Archive.readSetReadCallback<Any?>(archive) { _, _ ->
@@ -111,7 +117,8 @@ class ReadArchive : Closeable {
                 }
                 if (bytesRead > 0) {
                     buffer.flip()
-                    streamSanitizer.sanitizeDirectChunk(buffer)
+                    // No TAR reader is registered for DZIP. Its stored files must stay byte-exact.
+                    if (dzip == null) streamSanitizer.sanitizeDirectChunk(buffer)
                     buffer
                 } else {
                     null
@@ -158,7 +165,7 @@ class ReadArchive : Closeable {
                 newPosition
             }
             for (password in passwords) {
-                Archive.readAddPassphrase(archive, password.toByteArray())
+                Archive.readAddPassphrase(archive, dzip?.passphrase(password) ?: password.toByteArray())
             }
             Archive.readOpen1(archive)
             successful = true

@@ -5,6 +5,11 @@
 
 package me.zhanghai.android.files.filelist
 
+import me.zhanghai.android.files.file.MimeType
+import me.zhanghai.android.files.file.MimeTypeIcon
+import me.zhanghai.android.files.file.guessFromPath
+import me.zhanghai.android.files.file.icon
+import me.zhanghai.android.files.file.isSupportedArchive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -62,5 +67,16 @@ class ArchiveTypeRowTest {
         for (name in listOf("video.om4", "a.omplugin", "a.omtheme", "om")) {
             assertFalse(name, PathNavigator.isArchiveFileName(name))
         }
+    }
+
+    @Test
+    fun dzipOpensInTheArchiveViewer() {
+        for (name in listOf("backup.dzip", "backup.DZIP", "backup.dZiP.002")) {
+            assertTrue(PathNavigator.isArchiveFileName(name))
+            val mime = MimeType.guessFromPath(name)
+            assertTrue(mime.isSupportedArchive)
+            assertEquals(MimeTypeIcon.ARCHIVE, mime.icon)
+        }
+        assertEquals(false, TextFileNames.isText("backup.DZIP"))
     }
 }

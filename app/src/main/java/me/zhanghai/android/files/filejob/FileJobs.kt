@@ -64,8 +64,10 @@ import me.zhanghai.android.files.filelist.OpenFileAsDialogFragment
 import me.zhanghai.android.files.provider.archive.ArchivePasswordRequiredException
 import me.zhanghai.android.files.provider.archive.archiveFile
 import me.zhanghai.android.files.provider.archive.archiver.ArchiveWriter
+import me.zhanghai.android.files.provider.archive.archiver.DzipChannel
 import me.zhanghai.android.files.provider.archive.createArchiveRootPath
 import me.zhanghai.android.files.provider.archive.isArchivePath
+import me.zhanghai.android.files.provider.archive.toFileSystemOrInterruptedIOException
 import me.zhanghai.android.files.provider.common.ByteString
 import me.zhanghai.android.files.provider.common.ByteStringBuilder
 import me.zhanghai.android.files.provider.common.InvalidFileNameException
@@ -558,8 +560,12 @@ private class TransferInfo(scanInfo: ScanInfo, val target: Path?) {
 
 // TODO: Make invalid file name, remount etc user actions as well.
 @Throws(InterruptedIOException::class)
-private fun FileJob.showUserAction(exception: UserActionRequiredException): Boolean =
-    try {
+private fun FileJob.showUserAction(exception: UserActionRequiredException): Boolean {
+    if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+    if (exception is ArchivePasswordRequiredException && exception.trySavedPassword(service)) {
+        return true
+    }
+    return try {
         runBlocking {
             suspendCoroutine { continuation ->
                 val userAction = exception.getUserAction(continuation, service)
@@ -571,6 +577,7 @@ private fun FileJob.showUserAction(exception: UserActionRequiredException): Bool
     } catch (e: InterruptedException) {
         throw InterruptedIOException().apply { initCause(e) }
     }
+}
 
 /** An archive whose names are encrypted cannot be scanned without its password. */
 @Throws(IOException::class)
@@ -982,14 +989,27 @@ private val Path.isOnlyForFileService: Boolean
  */
 @Throws(IOException::class)
 private fun FileJob.extractNatively(source: Path, targetDirectory: Path): Boolean {
+    while (true) {
+        try {
+            return extractNativelyAttempt(source, targetDirectory)
+        } catch (e: ArchivePasswordRequiredException) {
+            if (!showUserAction(e)) throw InterruptedIOException()
+        }
+    }
+}
+
+private fun FileJob.extractNativelyAttempt(source: Path, targetDirectory: Path): Boolean {
     val archiveFile = try {
         source.archiveFile.asByteStringListPath()
     } catch (e: Exception) {
         if (BuildConfig.DEBUG) Log.d("OMExtract", "classic because no archive file ($e): $source")
         return false
     }
+    val name = archiveFile.fileName?.toString().orEmpty()
+    // Only ArchiveReader translates DZIP, after joining any numbered pieces.
+    if (DzipChannel.isName(name)) return false
     // MDict dictionaries: libarchive cannot read them, so there is nothing to fall back to.
-    val mdict = archiveFile.fileName?.toString()?.let { NativeExtractor.isMdictName(it) } == true
+    val mdict = NativeExtractor.isMdictName(name)
     fun skip(reason: String): Boolean {
         if (BuildConfig.DEBUG) Log.d("OMExtract", "classic because $reason: $source")
         if (mdict) throw IOException(service.getString(R.string.om_mdict_extract_failed_format, reason))
@@ -1092,10 +1112,7 @@ private fun FileJob.extractNatively(source: Path, targetDirectory: Path): Boolea
         result.code == NativeExtractor.CODE_CANCELLED -> throw InterruptedIOException()
         // Asked here: file by file, as the classic extractor asks, each would be decoded from the
         // beginning of its block.
-        result.needsPassword && result.format == NativeExtractor.FORMAT_SEVEN_ZIP -> {
-            if (!showUserAction(ArchivePasswordRequiredException(source, lastError))) throw InterruptedIOException()
-            extractNatively(source, targetDirectory)
-        }
+        result.needsPassword -> throw ArchivePasswordRequiredException(source, lastError)
         result.shouldFallBack && !mdict -> false
         result.code == NativeExtractor.CODE_NO_SPACE -> throw IOException(
             service.getString(
@@ -1114,29 +1131,47 @@ private fun FileJob.extractNatively(source: Path, targetDirectory: Path): Boolea
 }
 
 /**
- * Extracts a whole RAR, or a split archive the native engine declined, reading it only once. File
+ * Extracts a whole RAR, DZIP or split archive the native engine declined, reading it only once. File
  * by file the archive is opened again for each one and read from its beginning, which with a big
  * RAR never ends. False when the classic way should do it (it asks about each problem): the folder
  * exists, there are links, or something in the archive cannot be read.
  */
 @Throws(IOException::class)
 private fun FileJob.extractInOnePass(source: Path, targetDirectory: Path): Boolean {
+    while (true) {
+        try {
+            return extractInOnePassAttempt(source, targetDirectory)
+        } catch (e: ArchivePasswordRequiredException) {
+            if (!showUserAction(e)) throw InterruptedIOException()
+        }
+    }
+}
+
+private fun FileJob.extractInOnePassAttempt(source: Path, targetDirectory: Path): Boolean {
     val archiveFile = source.archiveFile
     val name = archiveFile.fileName?.toString() ?: return false
-    if (!SplitNames.isVolume(name) && !name.endsWith(".rar", true)) return false
+    val isDzip = DzipChannel.isName(name)
+    if (!isDzip && !SplitNames.isVolume(name) && !name.endsWith(".rar", true)) return false
     if (source != archiveFile.createArchiveRootPath() || !archiveFile.isLinuxPath) return false
     if (!targetDirectory.isLinuxPath || SdCardAccess.isBlocked(targetDirectory.toFile())) return false
     // For java.io.File there is no free space in such a folder.
     if (targetDirectory.isOnlyForFileService) return false
     val target = targetDirectory.resolveForeign(getTargetFileName(source)).toFile()
     if (target.exists()) return false
-    val passwords = source.archivePasswords
+    var passwords = source.archivePasswords
     val entries = try {
         ArchiveReader.listEntries(archiveFile, passwords)
     } catch (e: ArchiveException) {
+        val cause = e.toFileSystemOrInterruptedIOException(source)
+        if (cause is ArchivePasswordRequiredException || cause is InterruptedIOException) throw cause
         return false
     }
     if (entries.any { !it.isDirectory && it.type != PosixFileType.REGULAR_FILE }) return false
+    // Ask before writing: otherwise a password prompt would reopen the DZIP for every file.
+    if (isDzip && passwords.isEmpty() && entries.any { it.isEncrypted }) {
+        if (!showUserAction(ArchivePasswordRequiredException(source, null))) throw InterruptedIOException()
+        passwords = source.archivePasswords
+    }
     val totalFiles = entries.count { !it.isDirectory }.toLong()
     val totalBytes = entries.sumOf { it.size }
     val free = targetDirectory.toFile().usableSpace
@@ -1199,6 +1234,8 @@ private fun FileJob.extractInOnePass(source: Path, targetDirectory: Path): Boole
     } catch (e: InterruptedIOException) {
         throw e
     } catch (e: IOException) {
+        val cause = if (e is ArchiveException) e.toFileSystemOrInterruptedIOException(source) else e
+        if (cause is ArchivePasswordRequiredException || cause is InterruptedIOException) throw cause
         if (BuildConfig.DEBUG) Log.d("OMExtract", "classic because one pass failed ($e): $source")
     } finally {
         if (!isComplete) target.deleteRecursively()

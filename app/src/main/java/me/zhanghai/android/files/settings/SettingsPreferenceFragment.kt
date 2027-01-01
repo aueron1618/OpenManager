@@ -113,6 +113,13 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
         setUpApkInstallerApp()
         setUpCustomBackground()
 
+        findPreference<Preference>("key_archive_password_manager")?.setOnPreferenceClickListener {
+            ArchivePasswordManagerDialogFragment().show(
+                childFragmentManager, "archive_password_manager"
+            )
+            true
+        }
+
         findPreference<Preference>(getString(R.string.pref_key_show_dual_app_storage))
             ?.setOnPreferenceChangeListener { _, isOn ->
                 if (isOn == true) {

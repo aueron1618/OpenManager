@@ -23,4 +23,9 @@
     <string name="om_archive_split_size_error">Escribe un tamaño de 64 KB a 1 TB</string>
     <string name="om_archive_split_too_many_format">Harían falta más de %1$d partes: elige un tamaño mayor</string>
     <string name="om_archive_7z_encrypted_remote">Este 7z está cifrado y solo se puede abrir desde el almacenamiento del teléfono. Cópialo primero al teléfono.</string>
+    <string name="om_archive_password_manager_title">Gestor de contraseñas</string>
+    <string name="om_archive_password_manager_summary">Gestiona las contraseñas guardadas que se prueban automáticamente al extraer archivos cifrados</string>
+    <string name="om_archive_password_manager_message">Escribe una contraseña por línea. Se prueban de arriba abajo y solo se te pedirá una si ninguna funciona. Puedes editar, eliminar o mover las líneas. Se ignoran las líneas vacías y las contraseñas repetidas, pero se conservan los espacios. Las contraseñas se guardan cifradas en este dispositivo y no se incluyen en las copias de seguridad de los ajustes.</string>
+    <string name="om_archive_password_manager_show">Mostrar contraseñas</string>
+    <string name="om_archive_password_manager_save_error">No se pudieron guardar las contraseñas de forma segura. No se guardaron los cambios.</string>
 </resources>

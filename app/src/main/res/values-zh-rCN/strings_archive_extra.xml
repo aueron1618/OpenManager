@@ -23,4 +23,9 @@
     <string name="om_archive_split_size_error">请输入 64 KB 到 1 TB 之间的大小</string>
     <string name="om_archive_split_too_many_format">分卷数将超过 %1$d 个：请选择更大的分卷大小</string>
     <string name="om_archive_7z_encrypted_remote">此 7z 已加密，只能从手机存储中打开。请先将其复制到手机。</string>
+    <string name="om_archive_password_manager_title">密码管理器</string>
+    <string name="om_archive_password_manager_summary">管理常用密码，解压加密压缩包时自动依次尝试</string>
+    <string name="om_archive_password_manager_message">每行填写一个密码。解压时按从上到下的顺序尝试，全部失败后才弹出密码输入框。修改、删除或移动行即可管理密码。忽略空行和重复密码，保留密码中的空格。密码在本机加密保存，不包含在设置备份中。</string>
+    <string name="om_archive_password_manager_show">显示密码</string>
+    <string name="om_archive_password_manager_save_error">无法安全保存密码，本次修改尚未保存。</string>
 </resources>

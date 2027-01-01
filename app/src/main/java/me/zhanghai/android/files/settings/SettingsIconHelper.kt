@@ -254,6 +254,7 @@ object SettingsIconHelper {
             "key_native_extract" -> IconSpec(R.drawable.extract_icon_white_24dp, COLOR_ORANGE)
             "key_native_extract_root" -> IconSpec(R.drawable.ic_perf_bolt_24dp, COLOR_RED)
             "key_archive_file_name_encoding" -> IconSpec(R.drawable.ic_code_24dp, COLOR_VIOLET)
+            "key_archive_password_manager" -> IconSpec(R.drawable.ic_keystore_key, COLOR_AMBER)
             "key_custom_openmanager_dir" -> IconSpec(R.drawable.directory_icon_white_24dp, COLOR_EMERALD)
 
             // Recycle Bin

@@ -51,6 +51,13 @@ object ArchiveReader {
         val isSplit = volumes != null
         private val isZipDisks = volumes?.kind == SplitNames.Kind.ZIP_DISKS
         val files: List<Path> = volumes?.names?.map { file.resolveSibling(it) } ?: listOf(file)
+        var isDzip = DzipChannel.isName(file.fileName?.toString().orEmpty())
+
+        // Retrying the unmodified UA stream would expose the entire DZIP as a single raw "data" entry.
+        fun checkRetry(error: Throwable) {
+            if (isDzip && error is UnsupportedOperationException) throw IOException("DZIP requires seeking", error)
+            if (isDzip || error.isFinalArchiveError) throw error
+        }
 
         @Throws(IOException::class)
         fun newByteChannel(): SeekableByteChannel {
@@ -346,7 +353,7 @@ object ArchiveReader {
                 }
             }
         } catch (e: Exception) {
-            if (e.isFinalArchiveError) throw e
+            source.checkRetry(e)
             // Nothing below reads a 7z: in order it only ends in "Seek error", whatever is wrong.
             if (EncryptedSevenZip.isSevenZip(source.files.first())) return readSevenZipEntries(source, passwords, e)
             // If reading entries failed (for example, channel mode opened, but readEntry failed
@@ -512,7 +519,7 @@ object ArchiveReader {
         val stream = try {
             openEntryInputStream(source, passwords, entry, charset, forceStreamMode = false)
         } catch (e: Exception) {
-            if (e.isFinalArchiveError) throw e
+            source.checkRetry(e)
             try {
                 openEntryInputStream(source, passwords, entry, charset, forceStreamMode = true)
             } catch (e2: Exception) {
@@ -534,7 +541,7 @@ object ArchiveReader {
     ): InputStream? {
         // Android 6 has neither ZIP64 nor other charsets in its ZipFile.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
-        if (source.isSplit || entry.isEncrypted || entry.isSymbolicLink || entry.hasNamesake) return null
+        if (source.isDzip || source.isSplit || entry.isEncrypted || entry.isSymbolicLink || entry.hasNamesake) return null
         val file = try { source.file.toFile() } catch (_: UnsupportedOperationException) { return null }
         return IndexedZipEntry.open(file, entry.name, entry.size, charset)
     }
@@ -679,11 +686,14 @@ object ArchiveReader {
         source: Source,
         passwords: List<String>
     ): Pair<ReadArchive, ArchiveCloseable> {
-        // RAR5: reject damaged or tampered headers before the native reader sees them (defense in
-        // depth for CVE-2026-14164, already fixed in the bundled libarchive).
         for (file in source.files) try {
             val headerBytes = ByteArray(8)
             val bytesRead = file.newInputStream().use { it.read(headerBytes) }
+            if (bytesRead >= 4 && file == source.files.first() && DzipChannel.hasSignature(headerBytes)) {
+                source.isDzip = true
+            }
+            // RAR5: reject damaged or tampered headers before the native reader sees them (defense in
+            // depth for CVE-2026-14164, already fixed in the bundled libarchive).
             if (bytesRead >= 8 && ArchiveSecuritySanitizer.isRar5Header(headerBytes)) {
                 val validation = file.newInputStream().use { ArchiveSecuritySanitizer.validateRar5(it) }
                 if (validation is ArchiveSecuritySanitizer.Rar5ValidationResult.Corrupt) {
@@ -705,17 +715,18 @@ object ArchiveReader {
         val channel = try {
             CacheSizeSeekableByteChannel(source.newByteChannel())
         } catch (e: Throwable) {
-            if (e.isFinalArchiveError) throw e
+            source.checkRetry(e)
             null
         }
         if (channel != null) {
             var successful = false
             try {
-                val archive = ReadArchive(channel, passwords)
+                val input = if (source.isDzip) DzipChannel.open(channel) else channel
+                val archive = ReadArchive(input, passwords)
                 successful = true
                 return archive to ArchiveCloseable(archive, channel)
             } catch (e: Throwable) {
-                if (e.isFinalArchiveError) throw e
+                source.checkRetry(e)
                 // If opening via SeekableByteChannel fails (e.g. invalid central directory,
                 // SD card seek error, or unsupported seek format), cleanly fall back to streaming InputStream.
             } finally {

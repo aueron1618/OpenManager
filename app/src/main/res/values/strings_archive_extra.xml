@@ -35,4 +35,9 @@
     <string name="om_archive_split_size_error">Enter a size from 64 KB to 1 TB</string>
     <string name="om_archive_split_too_many_format">More than %1$d volumes would be needed: choose a bigger volume size</string>
     <string name="om_archive_7z_encrypted_remote">This 7z is encrypted and can only be opened from the phone’s storage. Copy it to the phone first.</string>
+    <string name="om_archive_password_manager_title">Password manager</string>
+    <string name="om_archive_password_manager_summary">Manage saved passwords to try automatically when extracting encrypted archives</string>
+    <string name="om_archive_password_manager_message">Enter one password per line. Passwords are tried from top to bottom; only if none works will you be asked to enter a password. Edit, delete or move lines to manage the list. Empty lines and duplicates are ignored; spaces in passwords are preserved. Passwords are encrypted on this device and excluded from settings backups.</string>
+    <string name="om_archive_password_manager_show">Show passwords</string>
+    <string name="om_archive_password_manager_save_error">Could not securely save passwords. Your changes have not been saved.</string>
 </resources>

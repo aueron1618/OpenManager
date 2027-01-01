@@ -26,6 +26,9 @@ class ArchivePasswordRequiredException(
     val path: Path
         get() = file
 
+    fun trySavedPassword(context: Context): Boolean =
+        (file as? ArchivePath)?.fileSystem?.trySavedPassword(context) == true
+
     fun getMessage(context: Context): String =
         ArchivePasswordDialogFragment.getMessage(file.archiveFile, context)
 
