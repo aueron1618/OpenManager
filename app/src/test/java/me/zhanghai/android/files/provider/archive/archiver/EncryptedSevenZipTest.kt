@@ -10,6 +10,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java8.nio.charset.StandardCharsets
+import me.zhanghai.android.files.provider.common.PosixFileMode
 
 class EncryptedSevenZipTest {
     @Test
@@ -20,10 +22,22 @@ class EncryptedSevenZipTest {
         assertEquals(1700000000000, file.lastModifiedTime!!.toMillis())
         assertTrue(file.isEncrypted)
         assertFalse(file.isDirectory)
+        assertTrue(file.requiresNativeSevenZip)
+        assertEquals(PosixFileMode.fromInt(33188), file.mode)
 
         val folder = EncryptedSevenZip.parseEntry("1\t0\t0\t0\t龙/")
         assertEquals("龙", folder.name)
         assertTrue(folder.isDirectory)
+        assertFalse(folder.isEncrypted)
         assertNull(folder.lastModifiedTime)
+    }
+
+    @Test
+    fun emptyFileBehindEncryptedHeadersStillUsesNativeReader() {
+        val file = EncryptedSevenZip.parseEntry("0\t0\t0\t33188\tempty.txt")
+        assertFalse(file.isEncrypted)
+        assertTrue(file.requiresNativeSevenZip)
+        assertEquals(0, file.size)
+        assertTrue(file.withNameCharset(StandardCharsets.UTF_8).requiresNativeSevenZip)
     }
 }

@@ -23,6 +23,7 @@ pub mod mdict;
 mod pty;
 pub mod safe;
 pub mod sevenz;
+mod sevenz_writer;
 mod streams;
 mod vault_jni;
 pub mod volumes;
@@ -191,7 +192,7 @@ impl ExtractError {
         }
     }
 
-        /// A corrupt archive keeps what was extracted before the damage (partial recovery); any
+    /// A corrupt archive keeps what was extracted before the damage (partial recovery); any
     /// other failure removes the folder it made, so a retry or the classic extractor starts
     /// clean.
     fn cleans_destination(&self) -> bool {
@@ -492,7 +493,9 @@ pub fn detect(path: &Path) -> io::Result<Option<Format>> {
     let mut head = [0u8; 512];
     let n = read_full(&mut f, &mut head)?;
     let h = &head[..n];
-    if h.starts_with(b"PK\x03\x04") || h.starts_with(b"PK\x05\x06") || h.starts_with(b"PK\x07\x08") {
+    if h.starts_with(b"PK\x03\x04") || h.starts_with(b"PK\x05\x06")
+        || h.starts_with(b"PK\x07\x08") || h.starts_with(b"PK\x06\x06")
+    {
         return Ok(Some(Format::Zip));
     }
     if h.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
@@ -541,23 +544,10 @@ fn read_full(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
     Ok(n)
 }
 
-/// A ustar header, or an old-style one whose checksum adds up.
+/// Confirm the first header before committing to the fast path. The ustar marker alone can
+/// occur in unrelated data; a rejected hint still gets probed by the app's other readers.
 pub fn is_tar_header(h: &[u8; 512]) -> bool {
-    if h.iter().all(|&b| b == 0) {
-        return false;
-    }
-    if &h[257..262] == b"ustar" {
-        return true;
-    }
-    let field = &h[148..156];
-    let digits: Vec<u8> = field.iter().copied().filter(|b| (b'0'..=b'7').contains(b)).collect();
-    if digits.is_empty() {
-        return false;
-    }
-    let want = match u32::from_str_radix(std::str::from_utf8(&digits).unwrap_or("x"), 8) {
-        Ok(v) => v,
-        Err(_) => return false,
-    };
+    let Ok(want) = tar::Header::from_byte_slice(h).cksum() else { return false };
     let sum: u32 = h
         .iter()
         .enumerate()
@@ -593,8 +583,14 @@ pub fn extract(
     match result {
         Ok(()) => Ok(ctx.report(format)),
         Err(e) => {
-            if ctx.created_dest.load(Ordering::SeqCst) && e.cleans_destination() {
-                let _ = fs::remove_dir_all(dest);
+            if ctx.created_dest.load(Ordering::SeqCst) {
+                if e.cleans_destination() {
+                    let _ = fs::remove_dir_all(dest);
+                } else if matches!(e, ExtractError::Corrupt(_)) {
+                    // An incorrect format guess may fail before the first entry. Only remove an
+                    // empty directory we created: the caller can retry without losing recovered files.
+                    let _ = fs::remove_dir(dest);
+                }
             }
             Err(e)
         }

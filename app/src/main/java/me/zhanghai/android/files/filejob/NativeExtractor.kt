@@ -8,6 +8,7 @@ package me.zhanghai.android.files.filejob
 import android.content.Context
 import androidx.annotation.Keep
 import java.io.File
+import java.io.IOException
 
 /**
  * om-extract (native/om-extract, Rust): extracts ZIP in parallel (pread, no read locks,
@@ -121,14 +122,22 @@ object NativeExtractor {
      * "flags\tsize\tmtimeMs\tmode\tname" for each entry. Null without the library.
      */
     fun sevenZipList(path: String, password: String?): Array<String>? =
-        if (loaded) nativeSevenZipList(path, password) else null
+        if (loaded) try {
+            nativeSevenZipList(path, password)
+        } catch (e: LinkageError) {
+            throw IOException("Native 7z decryption is unavailable", e)
+        } else null
 
     /**
      * Blocking: writes the file [name] of a 7z to [fd], the end of a pipe that is still to be
      * closed. Its code; [CODE_CANCELLED] when the other end was closed.
      */
     fun sevenZipRead(path: String, password: String?, name: String, fd: Int): Int =
-        if (loaded) nativeSevenZipRead(path, password, name, fd) else CODE_UNSUPPORTED
+        if (loaded) try {
+            nativeSevenZipRead(path, password, name, fd)
+        } catch (e: LinkageError) {
+            throw IOException("Native 7z decryption is unavailable", e)
+        } else CODE_UNSUPPORTED
 
     @JvmStatic
     private external fun nativeSevenZipList(path: String, password: String?): Array<String>?

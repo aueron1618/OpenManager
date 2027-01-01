@@ -22,7 +22,7 @@ tar = { version = "0.4.46", default-features = false }
 bzip2 = "0.6"
 lzma-rust2 = "0.26"
 ruzstd = "0.9"
-sevenz-rust2 = "0.27"
+sevenz-rust2 = { version = "0.27", features = ["compress"] }
 encoding_rs = { version = "0.8", default-features = false, features = ["alloc"] }
 lzokay-native = { version = "0.2.1", default-features = false, features = ["decompress"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }

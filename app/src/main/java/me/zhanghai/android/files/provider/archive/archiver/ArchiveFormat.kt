@@ -8,8 +8,8 @@ package me.zhanghai.android.files.provider.archive.archiver
 import me.zhanghai.android.libarchive.Archive
 
 /**
- * What "Create archive" can write, all of it with the bundled libarchive: [format] and [filter] are
- * its codes. The compressors that hold one file and no names ([isSingleFile]) are its raw format.
+ * What "Create archive" can write: [format] and [filter] are libarchive codes; encrypted 7z uses JNI.
+ * The compressors that hold one file and no names ([isSingleFile]) are its raw format.
  */
 enum class ArchiveFormat(
     val extension: String,
@@ -34,7 +34,7 @@ enum class ArchiveFormat(
     LZ4("lz4", Archive.FORMAT_RAW, Archive.FILTER_LZ4, true);
 
     val isPasswordSupported: Boolean
-        get() = this == ZIP
+        get() = this == ZIP || format == Archive.FORMAT_7ZIP
 
     val isSplitSupported: Boolean
         get() = this == ZIP || format == Archive.FORMAT_7ZIP

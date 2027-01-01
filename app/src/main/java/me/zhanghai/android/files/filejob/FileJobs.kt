@@ -63,10 +63,11 @@ import me.zhanghai.android.files.filelist.OpenFileAsDialogActivity
 import me.zhanghai.android.files.filelist.OpenFileAsDialogFragment
 import me.zhanghai.android.files.provider.archive.ArchivePasswordRequiredException
 import me.zhanghai.android.files.provider.archive.archiveFile
+import me.zhanghai.android.files.provider.archive.archiver.ArchiveMagic
 import me.zhanghai.android.files.provider.archive.archiver.ArchiveWriter
-import me.zhanghai.android.files.provider.archive.archiver.DzipChannel
 import me.zhanghai.android.files.provider.archive.createArchiveRootPath
 import me.zhanghai.android.files.provider.archive.isArchivePath
+import me.zhanghai.android.files.provider.archive.isFinalArchiveError
 import me.zhanghai.android.files.provider.archive.toFileSystemOrInterruptedIOException
 import me.zhanghai.android.files.provider.common.ByteString
 import me.zhanghai.android.files.provider.common.ByteStringBuilder
@@ -741,23 +742,23 @@ class ArchiveFileJob(
         fun create(file: Path): SeekableByteChannel =
             file.newByteChannel(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
                 .also { createdFiles.add(file) }
-        val channel = if (volumeSize > 0) {
-            requireNoVolumes()
-            val name = archiveFile.fileName.toString()
-            SplitWriteChannel(volumeSize) { number ->
-                // The reader does not look for more.
-                if (number == SplitNames.MAX_VOLUMES) {
-                    throw IOException(
-                        getString(R.string.om_archive_split_too_many_format, SplitNames.MAX_VOLUMES)
-                    )
-                }
-                create(archiveFile.resolveSibling(SplitNames.numberedName(name, number)))
-            }
-        } else {
-            create(archiveFile)
-        }
         var successful = false
         try {
+            val channel = if (volumeSize > 0) {
+                requireNoVolumes()
+                val name = archiveFile.fileName.toString()
+                SplitWriteChannel(volumeSize) { number ->
+                    // The reader does not look for more.
+                    if (number == SplitNames.MAX_VOLUMES) {
+                        throw IOException(
+                            getString(R.string.om_archive_split_too_many_format, SplitNames.MAX_VOLUMES)
+                        )
+                    }
+                    create(archiveFile.resolveSibling(SplitNames.numberedName(name, number)))
+                }
+            } else {
+                create(archiveFile)
+            }
             channel.use {
                 ArchiveWriter(channel, format, filter, password, level).use { writer ->
                     val transferInfo = TransferInfo(scanInfo, archiveFile)
@@ -766,11 +767,14 @@ class ArchiveFileJob(
                         archiveRecursively(source, writer, target, transferInfo)
                         throwIfInterrupted()
                     }
+                    writer.finish()
+                    throwIfInterrupted()
                 }
             }
             successful = true
             if (BuildConfig.DEBUG) {
-                Log.d("OMArchive", "engine=libarchive ms=${SystemClock.elapsedRealtime() - startedMs} -> $archiveFile")
+                val engine = if (format == Archive.FORMAT_7ZIP && password != null) "native-7z" else "libarchive"
+                Log.d("OMArchive", "engine=$engine ms=${SystemClock.elapsedRealtime() - startedMs} -> $archiveFile")
             }
         } finally {
             if (!successful) {
@@ -988,28 +992,20 @@ private val Path.isOnlyForFileService: Boolean
  * password the classic extractor asks for.
  */
 @Throws(IOException::class)
-private fun FileJob.extractNatively(source: Path, targetDirectory: Path): Boolean {
+private fun FileJob.extractNatively(source: Path, targetDirectory: Path, archive: ArchiveReader.Source): Boolean {
+    val magic = archive.magic
+    if (!magic.nativeCandidate) return false
     while (true) {
         try {
-            return extractNativelyAttempt(source, targetDirectory)
+            return extractNativelyAttempt(source, targetDirectory, magic == ArchiveMagic.MDICT)
         } catch (e: ArchivePasswordRequiredException) {
             if (!showUserAction(e)) throw InterruptedIOException()
         }
     }
 }
 
-private fun FileJob.extractNativelyAttempt(source: Path, targetDirectory: Path): Boolean {
-    val archiveFile = try {
-        source.archiveFile.asByteStringListPath()
-    } catch (e: Exception) {
-        if (BuildConfig.DEBUG) Log.d("OMExtract", "classic because no archive file ($e): $source")
-        return false
-    }
-    val name = archiveFile.fileName?.toString().orEmpty()
-    // Only ArchiveReader translates DZIP, after joining any numbered pieces.
-    if (DzipChannel.isName(name)) return false
-    // MDict dictionaries: libarchive cannot read them, so there is nothing to fall back to.
-    val mdict = NativeExtractor.isMdictName(name)
+private fun FileJob.extractNativelyAttempt(source: Path, targetDirectory: Path, mdict: Boolean): Boolean {
+    val archiveFile = source.archiveFile
     fun skip(reason: String): Boolean {
         if (BuildConfig.DEBUG) Log.d("OMExtract", "classic because $reason: $source")
         if (mdict) throw IOException(service.getString(R.string.om_mdict_extract_failed_format, reason))
@@ -1017,8 +1013,7 @@ private fun FileJob.extractNativelyAttempt(source: Path, targetDirectory: Path):
     }
     if (!mdict && !Settings.NATIVE_EXTRACT.valueCompat) return skip("the setting is off")
     if (!NativeExtractor.isAvailable) return skip("the library is missing")
-    if (source != archiveFile.createArchiveRootPath()) return skip("a folder inside the archive")
-    if (!archiveFile.isLinuxPath || !targetDirectory.isLinuxPath) return skip("not a local path")
+    if (!targetDirectory.isLinuxPath) return skip("not a local path")
     if (SdCardAccess.isBlocked(targetDirectory.toFile())) return skip("an SD card written through the system")
     var target = targetDirectory.resolveForeign(getTargetFileName(source))
     if (target.exists(LinkOption.NOFOLLOW_LINKS)) {
@@ -1029,10 +1024,8 @@ private fun FileJob.extractNativelyAttempt(source: Path, targetDirectory: Path):
     }
     val src = archiveFile.toString()
     val dest = target.toString()
-    if (NativeExtractor.detect(src) == 0) {
-        if (mdict) throw IOException(service.getString(R.string.om_mdict_not_a_dictionary))
-        return skip("format not handled natively")
-    }
+    // Native also checks the inner header: a compressed stream may not contain a TAR.
+    if (NativeExtractor.detect(src) == 0) return false
     val password = try {
         source.archivePasswords.lastOrNull()
     } catch (e: Exception) {
@@ -1113,6 +1106,9 @@ private fun FileJob.extractNativelyAttempt(source: Path, targetDirectory: Path):
         // Asked here: file by file, as the classic extractor asks, each would be decoded from the
         // beginning of its block.
         result.needsPassword -> throw ArchivePasswordRequiredException(source, lastError)
+        // The native engine preserves partial recovery on corruption. Never restart over those files.
+        result.code == NativeExtractor.CODE_CORRUPT && !target.exists(LinkOption.NOFOLLOW_LINKS) -> false
+        result.code == NativeExtractor.CODE_UNSUPPORTED -> false
         result.shouldFallBack && !mdict -> false
         result.code == NativeExtractor.CODE_NO_SPACE -> throw IOException(
             service.getString(
@@ -1137,22 +1133,21 @@ private fun FileJob.extractNativelyAttempt(source: Path, targetDirectory: Path):
  * exists, there are links, or something in the archive cannot be read.
  */
 @Throws(IOException::class)
-private fun FileJob.extractInOnePass(source: Path, targetDirectory: Path): Boolean {
+private fun FileJob.extractInOnePass(source: Path, targetDirectory: Path, archive: ArchiveReader.Source): Boolean {
+    if (!archive.isSplit && !archive.isDzip && archive.magic != ArchiveMagic.RAR &&
+        archive.magic != ArchiveMagic.RAR5) return false
     while (true) {
         try {
-            return extractInOnePassAttempt(source, targetDirectory)
+            return extractInOnePassAttempt(source, targetDirectory, archive)
         } catch (e: ArchivePasswordRequiredException) {
             if (!showUserAction(e)) throw InterruptedIOException()
         }
     }
 }
 
-private fun FileJob.extractInOnePassAttempt(source: Path, targetDirectory: Path): Boolean {
-    val archiveFile = source.archiveFile
-    val name = archiveFile.fileName?.toString() ?: return false
-    val isDzip = DzipChannel.isName(name)
-    if (!isDzip && !SplitNames.isVolume(name) && !name.endsWith(".rar", true)) return false
-    if (source != archiveFile.createArchiveRootPath() || !archiveFile.isLinuxPath) return false
+private fun FileJob.extractInOnePassAttempt(
+    source: Path, targetDirectory: Path, archive: ArchiveReader.Source
+): Boolean {
     if (!targetDirectory.isLinuxPath || SdCardAccess.isBlocked(targetDirectory.toFile())) return false
     // For java.io.File there is no free space in such a folder.
     if (targetDirectory.isOnlyForFileService) return false
@@ -1160,15 +1155,17 @@ private fun FileJob.extractInOnePassAttempt(source: Path, targetDirectory: Path)
     if (target.exists()) return false
     var passwords = source.archivePasswords
     val entries = try {
-        ArchiveReader.listEntries(archiveFile, passwords)
+        ArchiveReader.listEntries(archive, passwords)
     } catch (e: ArchiveException) {
         val cause = e.toFileSystemOrInterruptedIOException(source)
-        if (cause is ArchivePasswordRequiredException || cause is InterruptedIOException) throw cause
+        if (e.isFinalArchiveError) throw cause
         return false
     }
-    if (entries.any { !it.isDirectory && it.type != PosixFileType.REGULAR_FILE }) return false
+    if (entries.any { it.requiresNativeSevenZip || !it.isDirectory && it.type != PosixFileType.REGULAR_FILE }) {
+        return false
+    }
     // Ask before writing: otherwise a password prompt would reopen the DZIP for every file.
-    if (isDzip && passwords.isEmpty() && entries.any { it.isEncrypted }) {
+    if (archive.isDzip && passwords.isEmpty() && entries.any { it.isEncrypted }) {
         if (!showUserAction(ArchivePasswordRequiredException(source, null))) throw InterruptedIOException()
         passwords = source.archivePasswords
     }
@@ -1202,7 +1199,7 @@ private fun FileJob.extractInOnePassAttempt(source: Path, targetDirectory: Path)
     try {
         val buffer = ByteArray(256 * 1024)
         val directoryTimes = mutableListOf<Pair<File, Long>>()
-        ArchiveReader.readSequentially(archiveFile, passwords) { entry, data ->
+        ArchiveReader.readSequentially(archive, passwords) { entry, data ->
             report()
             // As in the list of its files: ".." never goes above the root.
             val path = source.resolve(entry.name).normalize()
@@ -1235,11 +1232,12 @@ private fun FileJob.extractInOnePassAttempt(source: Path, targetDirectory: Path)
         throw e
     } catch (e: IOException) {
         val cause = if (e is ArchiveException) e.toFileSystemOrInterruptedIOException(source) else e
-        if (cause is ArchivePasswordRequiredException || cause is InterruptedIOException) throw cause
+        if (e.isFinalArchiveError) throw cause
         if (BuildConfig.DEBUG) Log.d("OMExtract", "classic because one pass failed ($e): $source")
     } finally {
         if (!isComplete) target.deleteRecursively()
     }
+    if (!isComplete && target.exists()) throw IOException("Could not clean up incomplete extraction: $target")
     if (isComplete && BuildConfig.DEBUG) {
         Log.d("OMExtract", "engine=onepass files=$files bytes=$bytes ms=${SystemClock.elapsedRealtime() - startedMs}")
     }
@@ -1276,8 +1274,9 @@ class CopyFileJob(private val sources: List<Path>, private val targetDirectory: 
         // Whole archives go to the native extractor first; what it cannot do stays here.
         val sources = if (isExtract) {
             withoutRepeatedVolumes(sources).filterNot {
-                ArchiveReader.checkVolumes(it.archiveFile)
-                extractNatively(it, targetDirectory) || extractInOnePass(it, targetDirectory)
+                val archive = ArchiveReader.sourceOf(it.archiveFile)
+                archive.file.isLinuxPath && it == archive.file.createArchiveRootPath() &&
+                    (extractNatively(it, targetDirectory, archive) || extractInOnePass(it, targetDirectory, archive))
             }
         } else {
             sources

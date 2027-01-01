@@ -32,14 +32,20 @@ class ReadArchive : Closeable {
     private val streamSanitizer = ArchiveSecuritySanitizer.StreamSanitizer()
     private val readAhead = ReadAhead()
     private val dataBuffer by lazy { ByteBuffer.allocateDirect(ReadAhead.MAX_SIZE) }
+    private var pendingEntry: Long? = null
+    private var rawFilter = Archive.FILTER_NONE
 
     @Throws(ArchiveException::class)
-    constructor(inputStream: InputStream, passwords: List<String>) {
+    internal constructor(
+        inputStream: InputStream,
+        passwords: List<String>,
+        probe: ArchiveFormatFallback = ArchiveFormatFallback(ArchiveMagic.UNKNOWN)
+    ) {
         var successful = false
         try {
             Archive.setCharset(archive, StandardCharsets.UTF_8.name().toByteArray())
-            Archive.readSupportFilterAll(archive)
-            ArchiveSecurityManager.configureSecureFormats(archive)
+            ArchiveSecurityManager.configureSecureFormats(archive, probe)
+            val sanitizeTar = probe.accepts(Archive.FORMAT_TAR)
             Archive.readSetCallbackData(archive, null)
             val buffer = ByteBuffer.allocate(ReadAhead.MAX_SIZE)
             Archive.readSetReadCallback<Any?>(archive) { _, _ ->
@@ -58,7 +64,7 @@ class ReadArchive : Closeable {
                     throw e.toArchiveException("InputStream.read")
                 }
                 if (bytesRead > 0) {
-                    streamSanitizer.sanitizeChunk(buffer.array(), 0, bytesRead)
+                    if (sanitizeTar) streamSanitizer.sanitizeChunk(buffer.array(), 0, bytesRead)
                     buffer.limit(bytesRead)
                     buffer
                 } else {
@@ -86,7 +92,11 @@ class ReadArchive : Closeable {
     }
 
     @Throws(ArchiveException::class)
-    constructor(channel: SeekableByteChannel, passwords: List<String>) {
+    internal constructor(
+        channel: SeekableByteChannel,
+        passwords: List<String>,
+        probe: ArchiveFormatFallback = ArchiveFormatFallback(ArchiveMagic.UNKNOWN)
+    ) {
         val dzip = channel as? DzipChannel
         var successful = false
         try {
@@ -95,9 +105,9 @@ class ReadArchive : Closeable {
                 // The translated records can only be ZIP. Never accept a raw "data" fallback.
                 Archive.readSupportFormatZip(archive)
             } else {
-                Archive.readSupportFilterAll(archive)
-                ArchiveSecurityManager.configureSecureFormats(archive)
+                ArchiveSecurityManager.configureSecureFormats(archive, probe)
             }
+            val sanitizeTar = dzip == null && probe.accepts(Archive.FORMAT_TAR)
             Archive.readSetCallbackData(archive, null)
             val buffer = ByteBuffer.allocateDirect(ReadAhead.MAX_SIZE)
             Archive.readSetReadCallback<Any?>(archive) { _, _ ->
@@ -117,8 +127,7 @@ class ReadArchive : Closeable {
                 }
                 if (bytesRead > 0) {
                     buffer.flip()
-                    // No TAR reader is registered for DZIP. Its stored files must stay byte-exact.
-                    if (dzip == null) streamSanitizer.sanitizeDirectChunk(buffer)
+                    if (sanitizeTar) streamSanitizer.sanitizeDirectChunk(buffer)
                     buffer
                 } else {
                     null
@@ -188,9 +197,29 @@ class ReadArchive : Closeable {
             else -> ArchiveException(Archive.ERRNO_FATAL, "$message: ${this.message ?: javaClass.simpleName}", this)
         }
 
+    /** Probe before exposing entries or output, retaining the first header for the caller. */
+    @Throws(ArchiveException::class)
+    internal fun readFirstHeader() {
+        check(pendingEntry == null)
+        pendingEntry = Archive.readNextHeader(archive)
+        val format = Archive.format(archive) and Archive.FORMAT_BASE_MASK
+        // libarchive accepts just one zero block as EOF. An empty TAR needs two; otherwise a
+        // compressed file starting with 512 zeros would silently produce no files.
+        if (pendingEntry == 0L && format == Archive.FORMAT_TAR && Archive.filterBytes(archive, 0) < 1024) {
+            throw ArchiveFormatFallback.InvalidHeader(ArchiveMagic.TAR)
+        }
+        if (format == Archive.FORMAT_RAW || format == Archive.FORMAT_EMPTY) {
+            // RAW accepts arbitrary input, including a truncated header or an ordinary text file.
+            rawFilter = Archive.filterCode(archive, 0)
+            if (rawFilter == Archive.FILTER_NONE) {
+                throw ArchiveException(Archive.ERRNO_FAILED, "Unrecognized archive format")
+            }
+        }
+    }
+
     @Throws(ArchiveException::class)
     fun readEntry(charset: Charset): Entry? {
-        val entry = Archive.readNextHeader(archive)
+        val entry = pendingEntry?.also { pendingEntry = null } ?: Archive.readNextHeader(archive)
         if (entry == 0L) {
             return null
         }
@@ -247,6 +276,7 @@ class ReadArchive : Closeable {
             name, isEncrypted, lastModifiedTime, lastAccessTime, creationTime, type, size, owner,
             group, mode, symbolicLinkTarget
         ).also {
+            it.rawFilter = rawFilter
             it.rawName = rawName
             it.rawSymbolicLinkTarget = rawLink
         }
@@ -280,6 +310,15 @@ class ReadArchive : Closeable {
         /** Whether the archive has another entry for the same path. */
         internal var hasNamesake = false
 
+        /** Even an empty, unencrypted entry may live behind an encrypted 7z header. */
+        internal var requiresNativeSevenZip = false
+
+        /** A single decoded stream, as distinct from an archive containing a file named "data". */
+        internal var rawFilter = Archive.FILTER_NONE
+
+        /** Reopen an entry with the same readers that found it when its signature was misleading. */
+        internal var formatFallback: ArchiveFormatFallback? = null
+
         /** The name as the archive has it, when it doesn't say that it's UTF-8 and it isn't. */
         internal var rawName: ByteArray? = null
 
@@ -295,6 +334,9 @@ class ReadArchive : Closeable {
                 rawSymbolicLinkTarget?.toString(charset) ?: symbolicLinkTarget
             ).also {
                 it.hasNamesake = hasNamesake
+                it.requiresNativeSevenZip = requiresNativeSevenZip
+                it.rawFilter = rawFilter
+                it.formatFallback = formatFallback
                 it.rawName = rawName
                 it.rawSymbolicLinkTarget = rawSymbolicLinkTarget
                 it.nameCharset = charset

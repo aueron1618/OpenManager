@@ -37,30 +37,96 @@ import me.zhanghai.android.files.provider.root.isRunningAsRoot
 import me.zhanghai.android.files.provider.root.rootContext
 import me.zhanghai.android.files.settings.Settings
 import me.zhanghai.android.files.util.valueCompat
+import me.zhanghai.android.libarchive.Archive
 import me.zhanghai.android.libarchive.ArchiveException
 import java.io.Closeable
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
 import java.nio.charset.Charset
 import java.util.Locale
+import java.util.zip.ZipException
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 object ArchiveReader {
     /** What an archive is read from: its file, or all the volumes of a split one. */
-    private class Source(val file: Path, volumes: SplitNames.Volumes?) {
+    internal class Source(
+        val file: Path, volumes: SplitNames.Volumes?, fallback: ArchiveFormatFallback? = null
+    ) {
         val isSplit = volumes != null
         private val isZipDisks = volumes?.kind == SplitNames.Kind.ZIP_DISKS
         val files: List<Path> = volumes?.names?.map { file.resolveSibling(it) } ?: listOf(file)
-        var isDzip = DzipChannel.isName(file.fileName?.toString().orEmpty())
+        val magic by lazy(LazyThreadSafetyMode.NONE) {
+            // Probe the logical stream before any extension-based split ZIP offset adjustment.
+            val detected = probeStream().use { ArchiveMagic.read(it) }
+            if (detected == ArchiveMagic.RAR5) probeStream().use { validateRar5(files.first(), it) }
+            for (volume in files.drop(1)) {
+                val header = volume.newInputStream().use { ArchiveMagic.readPrefix(it, 8) }
+                if (ArchiveSecuritySanitizer.isRar5Header(header)) {
+                    volume.newInputStream().use { validateRar5(volume, it) }
+                }
+            }
+            detected
+        }
+        val probe by lazy(LazyThreadSafetyMode.NONE) {
+            fallback?.takeIf { it.magic == magic && it.alternatives } ?: ArchiveFormatFallback(magic)
+        }
+        val isDzip: Boolean get() = magic == ArchiveMagic.DZIP && !probe.alternatives
+        val isSevenZip: Boolean get() = magic == ArchiveMagic.SEVEN_Z && !probe.alternatives
 
-        // Retrying the unmodified UA stream would expose the entire DZIP as a single raw "data" entry.
+        private fun probeStream(): InputStream {
+            if (!isSplit) try {
+                return file.newInputStream()
+            } catch (_: UnsupportedOperationException) {
+                // Some providers only implement channels.
+            }
+            return SplitVolumes.ChannelInputStream(newByteChannel(zipDisks = false))
+        }
+
+        private fun validateRar5(volume: Path, input: InputStream) {
+            val validation = ArchiveSecuritySanitizer.validateRar5(input)
+            if (validation is ArchiveSecuritySanitizer.Rar5ValidationResult.Corrupt) {
+                ArchiveSecurityPreferences.recordCve2026_14164Blocked()
+                android.util.Log.w("OMArchive", "RAR5 rejected: ${validation.reason}")
+                throw ArchiveSecurityException(volume, damagedRarMessage(), "CVE-2026-14164")
+            }
+        }
+
         fun checkRetry(error: Throwable) {
+            if (error.isFinalArchiveError) throw error
+            if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
             if (isDzip && error is UnsupportedOperationException) throw IOException("DZIP requires seeking", error)
-            if (isDzip || error.isFinalArchiveError) throw error
+            if (isDzip) throw error
+        }
+
+        /** Try both access modes of the selected reader before giving up on its format. */
+        fun <T> withStreamFallback(read: (stream: Boolean) -> T): T {
+            try {
+                return read(false)
+            } catch (first: Exception) {
+                checkRetry(first)
+                // 7z needs seeks. Try its native engine rather than masking the header error.
+                if (first is ArchiveFormatFallback.InvalidHeader ||
+                    isSevenZip && first is ArchiveException && first.cause == null) throw first
+                try {
+                    return read(true)
+                } catch (second: Exception) {
+                    checkRetry(second)
+                    if (first is ArchiveException && first.cause == null) {
+                        if (first !== second) first.addSuppressed(second)
+                        throw first
+                    }
+                    throw second
+                }
+            }
         }
 
         @Throws(IOException::class)
-        fun newByteChannel(): SeekableByteChannel {
+        fun newByteChannel(
+            zipDisks: Boolean = isZipDisks && magic == ArchiveMagic.ZIP && !probe.alternatives
+        ): SeekableByteChannel {
             if (!isSplit) return file.newByteChannel()
             val channels = mutableListOf<SeekableByteChannel>()
             try {
@@ -69,7 +135,7 @@ object ArchiveReader {
                 for (channel in channels) runCatching { channel.close() }
                 throw e
             }
-            return SplitVolumes.join(channels, isZipDisks)
+            return SplitVolumes.join(channels, zipDisks)
         }
 
         @Throws(IOException::class)
@@ -78,9 +144,7 @@ object ArchiveReader {
 
         /** [error] with what the user can check: how many volumes there are and which is the last. */
         fun describe(error: Exception): Exception {
-            if (!isSplit || error is InterruptedIOException || error is ArchiveSecurityException) return error
-            val code = (error as? ArchiveException)?.code
-            if (code == OsConstants.EINTR || error.message.orEmpty().contains("passphrase", true)) return error
+            if (!isSplit || error.isFinalArchiveError) return error
             val hint = context.resources.getQuantityString(
                 R.plurals.om_archive_volumes_hint_format, files.size, files.size, files.last().fileName.toString()
             )
@@ -112,17 +176,17 @@ object ArchiveReader {
 
     /** Fails when a volume before the last one that exists is missing. */
     @Throws(IOException::class)
-    private fun sourceOf(file: Path): Source {
+    internal fun sourceOf(file: Path, fallback: ArchiveFormatFallback? = null): Source {
         val name = file.fileName?.toString()
         // The unpacked copy of an archive inside another one has no volumes next to it.
-        if (name == null || file.isArchivePath) return Source(file, null)
+        if (name == null || file.isArchivePath) return Source(file, null, fallback)
         val volumes = SplitNames.volumes(name) { file.resolveSibling(it).isRegularFile() }
         volumes?.missing?.let {
             throw FileSystemException(
                 file.toString(), null, context.getString(R.string.om_archive_volume_missing_format, it)
             )
         }
-        return Source(file, volumes)
+        return Source(file, volumes, fallback)
     }
 
     @Throws(IOException::class)
@@ -223,21 +287,21 @@ object ArchiveReader {
     }
 
     @Throws(IOException::class)
-    private fun readEntries(file: Path, passwords: List<String>): List<ReadArchive.Entry> =
-        withGzipOriginalSize(file, readEntriesUnsized(file, passwords))
+    private fun readEntries(file: Path, passwords: List<String>): List<ReadArchive.Entry> {
+        val source = sourceOf(file)
+        return withGzipOriginalSize(source, listEntries(source, passwords))
+    }
 
     /**
      * A bare .gz holds one file and libarchive cannot know its size without decompressing it all,
      * so it showed 0 B (user report). Gzip keeps the original size modulo 4 GiB in its last four
      * bytes (ISIZE): that, lifted by 4 GiB steps until it is at least the compressed size.
      */
-    private fun withGzipOriginalSize(file: Path, entries: List<ReadArchive.Entry>): List<ReadArchive.Entry> {
+    private fun withGzipOriginalSize(source: Source, entries: List<ReadArchive.Entry>): List<ReadArchive.Entry> {
         val entry = entries.singleOrNull() ?: return entries
-        if (entry.isDirectory || entry.size > 0) return entries
-        val name = file.fileName?.toString()?.lowercase() ?: return entries
-        if (!name.endsWith(".gz") || name.endsWith(".tar.gz")) return entries
+        if (entry.isDirectory || entry.size > 0 || entry.rawFilter != Archive.FILTER_GZIP) return entries
         val size = try {
-            file.newByteChannel().use { channel ->
+            source.newByteChannel().use { channel ->
                 val compressed = channel.size()
                 if (compressed < 18) return entries
                 val buffer = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -249,6 +313,7 @@ object ArchiveReader {
                 gzipOriginalSize(buffer.int.toLong() and 0xFFFFFFFFL, compressed)
             }
         } catch (e: Exception) {
+            if (e.isFinalArchiveError) throw e
             return entries
         }
         return listOf(
@@ -256,7 +321,11 @@ object ArchiveReader {
                 entry.name, entry.isEncrypted, entry.lastModifiedTime, entry.lastAccessTime,
                 entry.creationTime, entry.type, size, entry.owner, entry.group, entry.mode,
                 entry.symbolicLinkTarget
-            ).also { it.nameCharset = entry.nameCharset }
+            ).also {
+                it.nameCharset = entry.nameCharset
+                it.rawFilter = entry.rawFilter
+                it.formatFallback = entry.formatFallback
+            }
         )
     }
 
@@ -269,24 +338,21 @@ object ArchiveReader {
         return size
     }
 
-    internal fun isRawSingleDataFallback(entries: List<ReadArchive.Entry>): Boolean =
-        entries.size == 1 &&
-            entries[0].name == "data" &&
-            entries[0].size == 0L &&
-            entries[0].lastModifiedTime == null &&
-            !entries[0].isDirectory
-
     /** What to call the only file of an "a.txt.xz", which libarchive names "data"; null otherwise. */
     internal fun singleFileName(archiveName: String?, entries: List<ReadArchive.Entry>): String? {
         val entry = entries.singleOrNull() ?: return null
-        if (archiveName == null || entry.isDirectory || entry.name != "data") return null
+        if (archiveName == null || entry.isDirectory || entry.name != "data" ||
+            entry.rawFilter == Archive.FILTER_NONE) return null
         return ArchiveFormat.singleFileName(archiveName)
     }
 
-    private fun readEntriesUnsized(file: Path, passwords: List<String>): List<ReadArchive.Entry> {
-        val source = sourceOf(file)
+    /** The entries as the archive has them, in its order. Reuse [source] for one-pass extraction. */
+    internal fun listEntries(source: Source, passwords: List<String>): List<ReadArchive.Entry> {
         return try {
-            withDetectedNames(source, readEntriesUnsized(source, passwords))
+            val entries = withDetectedNames(source, readEntriesUnsized(source, passwords))
+            // A completed fallback is immutable; all entries can reuse it on a fresh input.
+            if (source.probe.alternatives) entries.forEach { it.formatFallback = source.probe }
+            entries
         } catch (e: Exception) {
             throw source.describe(e)
         }
@@ -326,6 +392,7 @@ object ArchiveReader {
                 .firstNotNullOfOrNull { it.nameCharset } ?: charset
         } catch (e: Exception) {
             // Reading it again will say what is wrong.
+            if (e.isFinalArchiveError) throw e
             charset
         }
     }
@@ -337,46 +404,32 @@ object ArchiveReader {
     private fun readEntriesUnsized(source: Source, passwords: List<String>): List<ReadArchive.Entry> {
         val file = source.file
         val charset = archiveFileNameCharset
+        val probe = source.probe
         return try {
-            val (archive, closeable) = openArchive(source, passwords)
-            closeable.use {
-                buildList {
-                    while (true) {
-                        this += archive.readEntry(charset) ?: break
+            probe.read {
+                try {
+                    source.withStreamFallback { stream ->
+                        val (archive, closeable) = openArchive(source, passwords, stream)
+                        closeable.use {
+                            buildList {
+                                while (true) add(archive.readEntry(charset) ?: break)
+                            }
+                        }
                     }
-                }
-            }.let { entries ->
-                if (isRawSingleDataFallback(entries)) {
-                    PeArchiveReader.readEntries(file)?.takeIf { it.isNotEmpty() } ?: entries
-                } else {
-                    entries
+                } catch (e: ArchiveException) {
+                    if (!source.isSevenZip || e.code == OsConstants.EINTR || e.cause != null) throw e
+                    // An encrypted 7z header needs the native 7z engine, not a different format.
+                    readSevenZipEntries(source, passwords, e)
                 }
             }
         } catch (e: Exception) {
             source.checkRetry(e)
-            // Nothing below reads a 7z: in order it only ends in "Seek error", whatever is wrong.
-            if (EncryptedSevenZip.isSevenZip(source.files.first())) return readSevenZipEntries(source, passwords, e)
-            // If reading entries failed (for example, channel mode opened, but readEntry failed
-            // due to central directory seek issues, Zip64 seek incompatibility, or an appended OTA/ROM
-            // signature block), fall back to pure sequential streaming mode to read the entries.
+            if (source.isSplit) throw e
             try {
-                tryReadingEntriesViaStream(source, passwords, charset).let { entries ->
-                    if (isRawSingleDataFallback(entries)) {
-                        PeArchiveReader.readEntries(file)?.takeIf { it.isNotEmpty() } ?: entries
-                    } else {
-                        entries
-                    }
-                }
-            } catch (streamError: Exception) {
-                if (streamError.isFinalArchiveError) throw streamError
-                if (source.isSplit) throw e
-                // If libarchive failed completely on secondary storage (e.g. MicroSD/USB),
-                // fall back to Android's built-in ZipFile / ZipInputStream engine for ZIP/APK/JAR formats.
-                try {
-                    tryReadingEntriesViaZip(file, charset, streamError)
-                } catch (zipError: Exception) {
-                    PeArchiveReader.readEntries(file)?.takeIf { it.isNotEmpty() } ?: throw zipError
-                }
+                tryReadingEntriesViaZip(file, charset, e)
+            } catch (zipError: Exception) {
+                source.checkRetry(zipError)
+                PeArchiveReader.readEntries(file)?.takeIf { it.isNotEmpty() } ?: throw zipError
             }
         }
     }
@@ -400,25 +453,13 @@ object ArchiveReader {
             error
         }
 
-    private fun tryReadingEntriesViaStream(
-        source: Source,
-        passwords: List<String>,
-        charset: Charset
-    ): List<ReadArchive.Entry> {
-        val inputStream = source.newInputStream()
-        val archive = try {
-            ReadArchive(inputStream, passwords)
-        } catch (e: Throwable) {
-            runCatching { inputStream.close() }
-            throw e
-        }
-        return ArchiveCloseable(archive, inputStream).use {
-            buildList {
-                while (true) {
-                    this += archive.readEntry(charset) ?: break
-                }
-            }
-        }
+    private fun openZipFile(file: File, charset: Charset): ZipFile =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) ZipFile(file, charset) else ZipFile(file)
+
+    private fun openZipStream(file: Path, charset: Charset): ZipInputStream {
+        val input = file.newInputStream()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) ZipInputStream(input, charset)
+            else ZipInputStream(input)
     }
 
     private fun tryReadingEntriesViaZip(
@@ -426,109 +467,72 @@ object ArchiveReader {
         charset: Charset,
         originalException: Exception
     ): List<ReadArchive.Entry> {
-        val fileName = file.fileName?.toString()?.lowercase() ?: ""
-        val isLikelyZip = fileName.endsWith(".zip") || fileName.endsWith(".apk") ||
-            fileName.endsWith(".jar") || fileName.endsWith(".kmz") || fileName.endsWith(".xpi")
-
-        val javaFile = try { file.toFile() } catch (_: Throwable) { null }
+        val javaFile = try { file.toFile() } catch (_: UnsupportedOperationException) { null }
         if (javaFile != null && javaFile.exists() && javaFile.canRead()) {
             try {
-                java.util.zip.ZipFile(javaFile, charset).use { zipFile ->
+                openZipFile(javaFile, charset).use { zipFile ->
                     val entries = zipFile.entries()
                     return buildList {
                         while (entries.hasMoreElements()) {
-                            val ze = entries.nextElement()
-                            val isDir = ze.isDirectory
-                            val size = if (ze.size >= 0) ze.size else 0L
-                            val mtime = if (ze.time >= 0) {
-                                FileTime.fromMillis(ze.time)
-                            } else {
-                                null
-                            }
-                            this += ReadArchive.Entry(
-                                ze.name,
-                                false,
-                                mtime,
-                                null,
-                                null,
-                                if (isDir) PosixFileType.DIRECTORY else PosixFileType.REGULAR_FILE,
-                                size,
-                                null,
-                                null,
-                                if (isDir) PosixFileMode.DIRECTORY_DEFAULT else PosixFileMode.FILE_DEFAULT,
-                                null
-                            )
+                            add(entries.nextElement().toArchiveEntry())
                         }
                     }
                 }
             } catch (zipError: Exception) {
+                if (zipError.isFinalArchiveError) throw zipError
                 originalException.addSuppressed(zipError)
             }
         }
 
-        if (isLikelyZip) {
-            try {
-                file.newInputStream().use { rawIn ->
-                    java.util.zip.ZipInputStream(rawIn, charset).use { zipIn ->
-                        return buildList {
-                            while (true) {
-                                val ze = zipIn.nextEntry ?: break
-                                val isDir = ze.isDirectory
-                                val size = if (ze.size >= 0) ze.size else 0L
-                                val mtime = if (ze.time >= 0) {
-                                    FileTime.fromMillis(ze.time)
-                                } else {
-                                    null
-                                }
-                                this += ReadArchive.Entry(
-                                    ze.name,
-                                    false,
-                                    mtime,
-                                    null,
-                                    null,
-                                    if (isDir) PosixFileType.DIRECTORY else PosixFileType.REGULAR_FILE,
-                                    size,
-                                    null,
-                                    null,
-                                    if (isDir) PosixFileMode.DIRECTORY_DEFAULT else PosixFileMode.FILE_DEFAULT,
-                                    null
-                                )
-                                zipIn.closeEntry()
-                            }
-                        }
+        try {
+            openZipStream(file, charset).use { zip ->
+                val entries = buildList {
+                    while (true) {
+                        val entry = zip.nextEntry ?: break
+                        zip.closeEntry()
+                        add(entry.toArchiveEntry())
                     }
                 }
-            } catch (streamError: Exception) {
-                originalException.addSuppressed(streamError)
+                // ZipInputStream also returns null for a non-ZIP. It cannot certify an empty archive.
+                if (entries.isNotEmpty()) return entries
             }
+        } catch (streamError: Exception) {
+            if (streamError.isFinalArchiveError) throw streamError
+            originalException.addSuppressed(streamError)
         }
 
         if (originalException is IOException) throw originalException
         throw IOException(originalException)
     }
 
+    private fun java.util.zip.ZipEntry.toArchiveEntry() = ReadArchive.Entry(
+        name, false, time.takeIf { it >= 0 }?.let { FileTime.fromMillis(it) }, null, null,
+        if (isDirectory) PosixFileType.DIRECTORY else PosixFileType.REGULAR_FILE,
+        size.coerceAtLeast(0L), null, null,
+        if (isDirectory) PosixFileMode.DIRECTORY_DEFAULT else PosixFileMode.FILE_DEFAULT, null
+    )
+
     @Throws(IOException::class)
     fun newInputStream(file: Path, passwords: List<String>, entry: ReadArchive.Entry): InputStream? {
-        val source = sourceOf(file)
+        val source = sourceOf(file, entry.formatFallback)
         val charset = entry.nameCharset ?: archiveFileNameCharset
         openIndexedZipEntry(source, entry, charset)?.let { return it }
-        if (entry.isEncrypted && EncryptedSevenZip.isSevenZip(source.files.first())) {
+        if ((entry.isEncrypted || entry.requiresNativeSevenZip) && source.isSevenZip) {
             if (EncryptedSevenZip.canRead(file)) return EncryptedSevenZip.newInputStream(file, passwords, entry)
             throw FileSystemException(file.toString(), null, context.getString(R.string.om_archive_7z_encrypted_remote))
         }
         val stream = try {
-            openEntryInputStream(source, passwords, entry, charset, forceStreamMode = false)
+            source.probe.read {
+                source.withStreamFallback { stream ->
+                    openEntryInputStream(source, passwords, entry, charset, stream)
+                }
+            }
         } catch (e: Exception) {
             source.checkRetry(e)
-            try {
-                openEntryInputStream(source, passwords, entry, charset, forceStreamMode = true)
-            } catch (e2: Exception) {
-                if (e2.isFinalArchiveError) throw e2
-                if (source.isSplit) throw source.describe(e)
-                openEntryInputStreamViaZip(file, entry, charset)
-                    ?: PeArchiveReader.openEntryInputStream(file, entry.name)
-                    ?: throw e
-            }
+            if (source.isSplit) throw source.describe(e)
+            openEntryInputStreamViaZip(file, entry, charset)
+                ?: PeArchiveReader.openEntryInputStream(file, entry.name)
+                ?: throw e
         }
         if (stream != null && source.isSplit) return SplitEntryInputStream(stream, source)
         return stream ?: PeArchiveReader.openEntryInputStream(file, entry.name)
@@ -541,7 +545,8 @@ object ArchiveReader {
     ): InputStream? {
         // Android 6 has neither ZIP64 nor other charsets in its ZipFile.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
-        if (source.isDzip || source.isSplit || entry.isEncrypted || entry.isSymbolicLink || entry.hasNamesake) return null
+        if (source.magic != ArchiveMagic.ZIP || source.probe.alternatives || source.isSplit ||
+            entry.isEncrypted || entry.requiresNativeSevenZip || entry.isSymbolicLink || entry.hasNamesake) return null
         val file = try { source.file.toFile() } catch (_: UnsupportedOperationException) { return null }
         return IndexedZipEntry.open(file, entry.name, entry.size, charset)
     }
@@ -551,35 +556,37 @@ object ArchiveReader {
         entry: ReadArchive.Entry,
         charset: Charset
     ): InputStream? {
-        val javaFile = try { file.toFile() } catch (_: Throwable) { null }
+        val javaFile = try { file.toFile() } catch (_: UnsupportedOperationException) { null }
         if (javaFile != null && javaFile.exists() && javaFile.canRead()) {
-            var zip: java.util.zip.ZipFile? = null
-            var ownershipTransferred = false
+            var zip: ZipFile? = null
             try {
-                zip = java.util.zip.ZipFile(javaFile, charset)
-                val ze = zip.getEntry(entry.name)
-                if (ze != null) {
-                    val rawIn = zip.getInputStream(ze)
-                    val ownedZip = zip
-                    ownershipTransferred = true
-                    return object : InputStream() {
-                        override fun read(): Int = rawIn.read()
-                        override fun read(b: ByteArray, off: Int, len: Int): Int = rawIn.read(b, off, len)
-                        override fun available(): Int = rawIn.available()
-                        override fun skip(n: Long): Long = rawIn.skip(n)
-                        override fun close() {
-                            try { rawIn.close() } finally { ownedZip.close() }
-                        }
-                    }
+                val opened = openZipFile(javaFile, charset)
+                zip = opened
+                opened.getEntry(entry.name)?.let {
+                    return CloseableInputStream(opened.getInputStream(it), opened).also { zip = null }
                 }
-            } catch (_: Throwable) {
+            } catch (e: IOException) {
+                if (e.isFinalArchiveError) throw e
             } finally {
-                if (!ownershipTransferred) {
-                    try { zip?.close() } catch (_: Throwable) {}
-                }
+                zip?.close()
             }
         }
-        return null
+        // The stream-only ZIP fallback used for listing must also be able to open the listed file.
+        val zip = openZipStream(file, charset)
+        var found = false
+        try {
+            while (true) {
+                val next = zip.nextEntry ?: return null
+                if (next.name != entry.name) continue
+                found = true
+                return zip
+            }
+        } catch (e: IOException) {
+            if (e.isFinalArchiveError) throw e
+            return null
+        } finally {
+            if (!found) zip.close()
+        }
     }
 
     /**
@@ -588,14 +595,14 @@ object ArchiveReader {
      * that reads the beginning as many times as there are files.
      */
     @Throws(IOException::class)
-    fun readSequentially(
-        file: Path,
+    internal fun readSequentially(
+        source: Source,
         passwords: List<String>,
         visit: (ReadArchive.Entry, InputStream) -> Unit
     ) {
-        val source = sourceOf(file)
         val charset = nameCharsetOf(source, passwords)
-        val (archive, closeable) = openArchive(source, passwords)
+        val (archive, closeable) = openFirstEntry(source, passwords)
+        // Once visit() can have written output, only the extraction job may clean it up and retry.
         closeable.use {
             while (true) {
                 val entry = archive.readEntry(charset) ?: break
@@ -609,7 +616,7 @@ object ArchiveReader {
     internal fun openForward(file: Path, passwords: List<String>): ForwardEntryReader.Source {
         val source = sourceOf(file)
         val charset = nameCharsetOf(source, passwords)
-        val (archive, closeable) = openArchive(source, passwords)
+        val (archive, closeable) = openFirstEntry(source, passwords)
         return object : ForwardEntryReader.Source {
             override fun next(): String? = archive.readEntry(charset)?.name
 
@@ -617,17 +624,6 @@ object ArchiveReader {
 
             override fun close() = closeable.close()
         }
-    }
-
-    /** The entries as the archive has them, in its order. */
-    @Throws(IOException::class)
-    fun listEntries(file: Path, passwords: List<String>): List<ReadArchive.Entry> =
-        readEntriesUnsized(file, passwords)
-
-    /** Says which volume of a split archive is missing, before anything is written. */
-    @Throws(IOException::class)
-    fun checkVolumes(file: Path) {
-        sourceOf(file)
     }
 
     /** [error] with how many volumes there are, when [file] is a split archive. */
@@ -644,21 +640,7 @@ object ArchiveReader {
         charset: Charset,
         forceStreamMode: Boolean
     ): InputStream? {
-        val (archive, closeable) = if (forceStreamMode) {
-            val inputStream = source.newInputStream()
-            var successful = false
-            try {
-                val archive = ReadArchive(inputStream, passwords)
-                successful = true
-                archive to ArchiveCloseable(archive, inputStream)
-            } finally {
-                if (!successful) {
-                    try { inputStream.close() } catch (_: Throwable) {}
-                }
-            }
-        } else {
-            openArchive(source, passwords)
-        }
+        val (archive, closeable) = openArchive(source, passwords, forceStreamMode)
         var successful = false
         return try {
             while (true) {
@@ -682,69 +664,40 @@ object ArchiveReader {
     }
 
     @Throws(IOException::class)
+    private fun openFirstEntry(
+        source: Source, passwords: List<String>
+    ): Pair<ReadArchive, ArchiveCloseable> =
+        source.probe.read {
+            source.withStreamFallback { stream -> openArchive(source, passwords, stream) }
+        }
+
     private fun openArchive(
         source: Source,
-        passwords: List<String>
+        passwords: List<String>,
+        forceStreamMode: Boolean
     ): Pair<ReadArchive, ArchiveCloseable> {
-        for (file in source.files) try {
-            val headerBytes = ByteArray(8)
-            val bytesRead = file.newInputStream().use { it.read(headerBytes) }
-            if (bytesRead >= 4 && file == source.files.first() && DzipChannel.hasSignature(headerBytes)) {
-                source.isDzip = true
-            }
-            // RAR5: reject damaged or tampered headers before the native reader sees them (defense in
-            // depth for CVE-2026-14164, already fixed in the bundled libarchive).
-            if (bytesRead >= 8 && ArchiveSecuritySanitizer.isRar5Header(headerBytes)) {
-                val validation = file.newInputStream().use { ArchiveSecuritySanitizer.validateRar5(it) }
-                if (validation is ArchiveSecuritySanitizer.Rar5ValidationResult.Corrupt) {
-                    ArchiveSecurityPreferences.recordCve2026_14164Blocked()
-                    android.util.Log.w("OMArchive", "RAR5 rejected: ${validation.reason}")
-                    throw me.zhanghai.android.files.provider.archive.ArchiveSecurityException(
-                        file,
-                        damagedRarMessage(),
-                        "CVE-2026-14164"
-                    )
-                }
-            }
-        } catch (e: me.zhanghai.android.files.provider.archive.ArchiveSecurityException) {
-            throw e
-        } catch (e: InterruptedIOException) {
-            throw e
-        } catch (_: Throwable) {}
-
-        val channel = try {
-            CacheSizeSeekableByteChannel(source.newByteChannel())
-        } catch (e: Throwable) {
-            source.checkRetry(e)
-            null
-        }
-        if (channel != null) {
-            var successful = false
-            try {
-                val input = if (source.isDzip) DzipChannel.open(channel) else channel
-                val archive = ReadArchive(input, passwords)
-                successful = true
-                return archive to ArchiveCloseable(archive, channel)
-            } catch (e: Throwable) {
-                source.checkRetry(e)
-                // If opening via SeekableByteChannel fails (e.g. invalid central directory,
-                // SD card seek error, or unsupported seek format), cleanly fall back to streaming InputStream.
-            } finally {
-                if (!successful) {
-                    try { channel.close() } catch (_: Throwable) {}
-                }
-            }
-        }
-        val inputStream = source.newInputStream()
-        var successful = false
+        val input: Closeable = if (forceStreamMode) source.newInputStream()
+            else CacheSizeSeekableByteChannel(source.newByteChannel())
+        var archive: ReadArchive? = null
         try {
-            val archive = ReadArchive(inputStream, passwords)
-            successful = true
-            return archive to ArchiveCloseable(archive, inputStream)
-        } finally {
-            if (!successful) {
-                try { inputStream.close() } catch (_: Throwable) {}
+            archive = if (input is InputStream) {
+                ReadArchive(input, passwords, source.probe)
+            } else {
+                val channel = input as SeekableByteChannel
+                val translated = if (source.isDzip) try {
+                    DzipChannel.open(channel)
+                } catch (e: ZipException) {
+                    // UA alone is only a hint. Structural rejection may be a false signature.
+                    throw ArchiveFormatFallback.InvalidHeader(ArchiveMagic.DZIP).apply { addSuppressed(e) }
+                } else channel
+                ReadArchive(translated, passwords, source.probe)
             }
+            archive.readFirstHeader()
+            return archive to ArchiveCloseable(archive, input)
+        } catch (e: Throwable) {
+            runCatching { archive?.close() }
+            runCatching { input.close() }
+            throw e
         }
     }
 
@@ -811,9 +764,11 @@ object ArchiveReader {
     ) : DelegateInputStream(inputStream) {
         @Throws(IOException::class)
         override fun close() {
-            super.close()
-
-            closeable.close()
+            try {
+                super.close()
+            } finally {
+                closeable.close()
+            }
         }
     }
 

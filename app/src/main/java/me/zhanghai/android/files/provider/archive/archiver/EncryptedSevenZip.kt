@@ -15,10 +15,10 @@ import java8.nio.file.attribute.FileTime
 import me.zhanghai.android.files.filejob.NativeExtractor
 import me.zhanghai.android.files.provider.common.PosixFileMode
 import me.zhanghai.android.files.provider.common.PosixFileType
-import me.zhanghai.android.files.provider.common.newInputStream
 import me.zhanghai.android.files.provider.linux.isLinuxPath
 import me.zhanghai.android.libarchive.ArchiveException
 import java.io.InputStream
+import java.io.IOException
 import java.io.InterruptedIOException
 import kotlin.concurrent.thread
 
@@ -27,22 +27,14 @@ import kotlin.concurrent.thread
  * encrypted too, not even the list can be read without the password (#62).
  */
 internal object EncryptedSevenZip {
-    private val MAGIC = byteArrayOf(0x37, 0x7A, 0xBC.toByte(), 0xAF.toByte(), 0x27, 0x1C)
-
     // See also libarchive/archive_platform.h and ArchiveException.toFileSystemOrInterruptedIOException().
     private const val ARCHIVE_ERRNO_MISC = -1
 
     private const val FLAG_FOLDER = 1
+    private const val FLAG_ENCRYPTED = 2
     private const val FLAG_TIME = 4
 
     private const val POLL_MS = 200
-
-    fun isSevenZip(firstFile: Path): Boolean =
-        try {
-            firstFile.newInputStream().use { input -> MAGIC.all { input.read() == it.toInt() and 0xFF } }
-        } catch (e: Exception) {
-            false
-        }
 
     /** Whether the engine can read it: it opens the file by its path. */
     fun canRead(file: Path): Boolean = file.isLinuxPath && NativeExtractor.isAvailable
@@ -58,16 +50,17 @@ internal object EncryptedSevenZip {
     }
 
     internal fun parseEntry(line: String): ReadArchive.Entry {
-        val (flags, size, time, _, name) = line.split('\t', limit = 5)
+        val (flags, size, time, mode, name) = line.split('\t', limit = 5)
         val isFolder = flags.toInt() and FLAG_FOLDER != 0
         return ReadArchive.Entry(
-            name.trimEnd('/'), !isFolder,
+            name.trimEnd('/'), flags.toInt() and FLAG_ENCRYPTED != 0,
             if (flags.toInt() and FLAG_TIME != 0) FileTime.fromMillis(time.toLong()) else null, null, null,
             // Links too: where one goes is in its encrypted data. Extracting it all does make them.
             if (isFolder) PosixFileType.DIRECTORY else PosixFileType.REGULAR_FILE,
             size.toLong(), null, null,
-            if (isFolder) PosixFileMode.DIRECTORY_DEFAULT else PosixFileMode.FILE_DEFAULT, null
-        )
+            mode.toInt().takeIf { it != 0 }?.let { PosixFileMode.fromInt(it) } ?:
+                if (isFolder) PosixFileMode.DIRECTORY_DEFAULT else PosixFileMode.FILE_DEFAULT, null
+        ).also { it.requiresNativeSevenZip = true }
     }
 
     /** A wrong password is only known while reading, sometimes at the end. */
@@ -100,10 +93,23 @@ internal object EncryptedSevenZip {
         @Volatile
         private var code = NativeExtractor.CODE_INTERNAL
 
+        @Volatile
+        private var failure: IOException? = null
+
         init {
             thread(name = "om-7z", isDaemon = true) {
                 // Closed only once the code is there: the reader looks at it when the pipe ends.
-                output.use { code = NativeExtractor.sevenZipRead(path, password, name, it.fd) }
+                try {
+                    code = NativeExtractor.sevenZipRead(path, password, name, output.fd)
+                } catch (e: IOException) {
+                    failure = e
+                } finally {
+                    try {
+                        output.close()
+                    } catch (e: IOException) {
+                        failure = failure ?: e
+                    }
+                }
             }
         }
 
@@ -116,7 +122,10 @@ internal object EncryptedSevenZip {
             if (len == 0) return 0
             waitForData()
             val count = input.read(b, off, len)
-            if (count == -1) check(code, "7z error $code")
+            if (count == -1) {
+                failure?.let { throw it }
+                check(code, "7z error $code")
+            }
             return count
         }
 

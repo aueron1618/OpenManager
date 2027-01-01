@@ -231,6 +231,48 @@ fn passwords() {
 }
 
 #[test]
+fn a_ustar_marker_without_a_valid_checksum_is_left_to_other_readers() {
+    let dir = tmp("tar-magic");
+    let src = dir.join("test.zip");
+    let mut tar = tar_bytes(&[("one", b"payload")], &[]);
+    fs::write(&src, &tar).unwrap();
+    assert_eq!(omextract::detect(&src).unwrap(), Some(Format::Tar));
+    tar[257..262].copy_from_slice(b"ustar");
+    tar[148..156].fill(b'0');
+    fs::write(&src, &tar).unwrap();
+    assert_eq!(omextract::detect(&src).unwrap(), None);
+}
+
+#[test]
+fn format_errors_only_release_an_empty_output_created_by_this_attempt() {
+    let dir = tmp("format-fallback");
+    let src = dir.join("other.zip");
+    let tar = tar_bytes(&[("first", b"data"), ("second", b"data")], &[]);
+    let check = |out: &std::path::Path, end: usize| {
+        // Stop after an entry header and omit the gzip trailer so reading that entry fails.
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(&tar[..end]).unwrap();
+        let bytes = gzip.finish().unwrap();
+        fs::write(&src, &bytes[..bytes.len() - 8]).unwrap();
+        assert_eq!(omextract::detect(&src).unwrap(), Some(Format::TarGz));
+        let result = run(&src, out, &Options::default());
+        assert!(matches!(result, Err(ExtractError::Corrupt(_))), "{result:?}");
+    };
+
+    let partial = dir.join("partial");
+    check(&partial, 1536);
+    assert_eq!(fs::read(partial.join("first")).unwrap(), b"data");
+    assert!(!partial.join("second").exists());
+
+    let empty = dir.join("empty");
+    check(&empty, 512);
+    assert!(!empty.exists());
+    fs::create_dir(&empty).unwrap();
+    check(&empty, 512);
+    assert!(fs::read_dir(&empty).unwrap().next().is_none());
+}
+
+#[test]
 fn corrupt_and_truncated_archives_fail_without_panicking() {
     let dir = tmp("corrupt");
     let src = dir.join("ok.zip");

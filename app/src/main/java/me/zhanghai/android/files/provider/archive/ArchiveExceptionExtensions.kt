@@ -13,6 +13,8 @@ import me.zhanghai.android.libarchive.ArchiveException
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
+import java.nio.channels.ClosedByInterruptException
+import java.util.concurrent.CancellationException
 
 // See also libarchive/archive_platform.h .
 private const val ARCHIVE_ERRNO_MISC = -1
@@ -34,9 +36,11 @@ fun ArchiveException.toFileSystemOrInterruptedIOException(file: Path): IOExcepti
  */
 internal val Throwable.isFinalArchiveError: Boolean
     get() = when (this) {
-        is InterruptedIOException, is ArchiveSecurityException -> true
+        is InterruptedIOException, is ClosedByInterruptException, is CancellationException,
+        is ArchiveSecurityException, is SecurityException, is ArchivePasswordRequiredException -> true
         is ArchiveException -> code == OsConstants.EINTR ||
-            message.orEmpty().contains("passphrase", ignoreCase = true)
+            message.orEmpty().contains("passphrase", ignoreCase = true) ||
+            message.orEmpty().contains("password", ignoreCase = true) || cause?.isFinalArchiveError == true
         else -> false
     }
 

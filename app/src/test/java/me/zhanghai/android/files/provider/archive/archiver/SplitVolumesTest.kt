@@ -87,6 +87,16 @@ class SplitVolumesTest {
     }
 
     @Test
+    fun magicIsReadAcrossVolumeBoundariesBeforeZipDiskAdjustment() {
+        val zip = sampleZip().first
+        val parts = listOf(zip.copyOfRange(0, 1), ByteArray(0), zip.copyOfRange(1, zip.size))
+        val channels = parts.map { MemoryChannel(it) }
+        val stream = SplitVolumes.ChannelInputStream(SplitVolumes.join(channels, false))
+        assertEquals(ArchiveMagic.ZIP, stream.use { ArchiveMagic.read(it) })
+        assertTrue(channels.all { it.closed })
+    }
+
+    @Test
     fun plainVolumesReadAsOneFile() {
         val bytes = ByteArray(10_000).also { Random(1).nextBytes(it) }
         for (size in listOf(1, 999, 1000, 5000, 20_000)) {

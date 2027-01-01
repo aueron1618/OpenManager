@@ -6,11 +6,8 @@
 package me.zhanghai.android.files.provider.archive.archiver
 
 import java8.nio.channels.SeekableByteChannel
-import me.zhanghai.android.files.provider.common.PosixFileMode
-import me.zhanghai.android.files.provider.common.PosixFileType
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -164,24 +161,8 @@ class PeArchiveReaderTest {
     }
 
     @Test
-    fun nonPeInputReturnsNullAndRawFallbackDetectionWorks() {
+    fun nonPeInputReturnsNull() {
         assertNull(PeArchiveReader.parseSections(InMemorySeekableChannel("PK\u0003\u0004not-pe".toByteArray())))
         assertNull(PeArchiveReader.parseSections(InMemorySeekableChannel(ByteArray(32))))
-
-        val rawFallback = listOf(
-            ReadArchive.Entry(
-                "data", false, null, null, null, PosixFileType.REGULAR_FILE, 0L, null, null,
-                PosixFileMode.FILE_DEFAULT, null
-            )
-        )
-        assertTrue(ArchiveReader.isRawSingleDataFallback(rawFallback))
-
-        val normalArchive = listOf(
-            ReadArchive.Entry(
-                "data", false, null, null, null, PosixFileType.REGULAR_FILE, 128L, null, null,
-                PosixFileMode.FILE_DEFAULT, null
-            )
-        )
-        assertFalse(ArchiveReader.isRawSingleDataFallback(normalArchive))
     }
 }

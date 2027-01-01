@@ -75,8 +75,6 @@ internal class DzipChannel private constructor(
         private const val END_SIZE = 22
         private const val FOOTER_SIZE = 64
 
-        fun isName(name: String): Boolean = SplitNames.archiveName(name).endsWith(".dzip", true)
-
         fun hasSignature(header: ByteArray): Boolean {
             if (header.size < 4 || header[0] != 0x55.toByte()) return false
             val magic = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).int

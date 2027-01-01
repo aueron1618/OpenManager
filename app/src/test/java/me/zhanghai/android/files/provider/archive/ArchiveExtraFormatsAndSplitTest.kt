@@ -15,11 +15,15 @@ import java.nio.channels.Channels
 import java.nio.channels.WritableByteChannel
 import java.util.Random
 import java.util.zip.CRC32
+import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import java8.nio.channels.SeekableByteChannel
+import java8.nio.charset.StandardCharsets
 import me.zhanghai.android.files.provider.archive.archiver.ArchiveFormat
+import me.zhanghai.android.files.provider.archive.archiver.ArchiveFormatFallback
+import me.zhanghai.android.files.provider.archive.archiver.ArchiveMagic
 import me.zhanghai.android.files.provider.archive.archiver.ArchiveReader
 import me.zhanghai.android.files.provider.archive.archiver.CompressionLevels
 import me.zhanghai.android.files.provider.archive.archiver.ReadArchive
@@ -32,6 +36,7 @@ import me.zhanghai.android.files.provider.common.PosixFileMode
 import me.zhanghai.android.files.provider.common.PosixFileType
 import me.zhanghai.android.files.util.asFileName
 import me.zhanghai.android.libarchive.Archive
+import me.zhanghai.android.libarchive.ArchiveException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -138,7 +143,8 @@ class ArchiveExtraFormatsAndSplitTest {
         for (format in ArchiveFormat.entries) {
             assertEquals(format.name, format.format == raw, format.isSingleFile)
         }
-        assertEquals(listOf(ArchiveFormat.ZIP), ArchiveFormat.entries.filter { it.isPasswordSupported })
+        assertEquals(listOf(ArchiveFormat.ZIP, ArchiveFormat.SEVEN_Z, ArchiveFormat.OM),
+            ArchiveFormat.entries.filter { it.isPasswordSupported })
         assertEquals(
             listOf(ArchiveFormat.ZIP, ArchiveFormat.SEVEN_Z, ArchiveFormat.OM),
             ArchiveFormat.entries.filter { it.isSplitSupported }
@@ -200,11 +206,14 @@ class ArchiveExtraFormatsAndSplitTest {
         fun entry(name: String, type: PosixFileType = PosixFileType.REGULAR_FILE) = ReadArchive.Entry(
             name, false, null, null, null, type, 0, null, null, PosixFileMode.FILE_DEFAULT, null
         )
-        assertEquals("a.txt", ArchiveReader.singleFileName("a.txt.xz", listOf(entry("data"))))
+        val decoded = entry("data").apply { rawFilter = Archive.FILTER_XZ }
+        assertEquals("a.txt", ArchiveReader.singleFileName("a.txt.xz", listOf(decoded)))
+        // A real ZIP member named "data" must not be renamed just because the archive is called .xz.
+        assertNull(ArchiveReader.singleFileName("a.txt.xz", listOf(entry("data"))))
         // A .gz may say what its file is called.
         assertNull(ArchiveReader.singleFileName("a.txt.gz", listOf(entry("b.txt"))))
-        assertNull(ArchiveReader.singleFileName("a.tar.xz", listOf(entry("data"))))
-        assertNull(ArchiveReader.singleFileName("a.xz", listOf(entry("data"), entry("b"))))
+        assertNull(ArchiveReader.singleFileName("a.tar.xz", listOf(decoded)))
+        assertNull(ArchiveReader.singleFileName("a.xz", listOf(decoded, entry("b"))))
         assertNull(ArchiveReader.singleFileName("a.xz", listOf(entry("data", PosixFileType.DIRECTORY))))
         assertNull(ArchiveReader.singleFileName(null, listOf(entry("data"))))
     }
@@ -423,6 +432,56 @@ class ArchiveExtraFormatsAndSplitTest {
 
     // Through libarchive itself
 
+    @Test
+    fun incorrectFirstChoiceKeepsFirstZipEntryAndData() {
+        assumeLibarchive()
+        val output = ByteArrayOutputStream()
+        val expected = linkedMapOf("first.txt" to "first".toByteArray(), "second.txt" to "second".toByteArray())
+        ZipOutputStream(output).use { zip ->
+            for ((name, data) in expected) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(data)
+                zip.closeEntry()
+            }
+        }
+        val bytes = output.toByteArray()
+        for (stream in listOf(true, false)) {
+            val probe = ArchiveFormatFallback(ArchiveMagic.TAR)
+            assertFiles("ZIP after TAR", expected, read(bytes, probe, stream))
+            assertTrue(probe.alternatives)
+        }
+    }
+
+    @Test
+    fun tarFileNameCanMimicACabHeader() {
+        assumeLibarchive()
+        val volumes = Volumes(1L shl 30)
+        val files = mapOf("MSCF-note.txt" to "content".toByteArray())
+        write(volumes.channel, ArchiveFormat.TAR, CompressionLevels.NORMAL, files)
+        val tar = volumes.parts.single().toByteArray()
+        val probe = ArchiveFormatFallback(ArchiveMagic.read(tar.inputStream()))
+        assertEquals(ArchiveMagic.CAB, probe.magic)
+        assertFiles("TAR after CAB", files, read(tar, probe))
+        assertTrue(probe.alternatives)
+        assertFiles("entry reopen", files, read(tar, probe, stream = false))
+    }
+
+    @Test
+    fun rawAndEmptyReadersCannotMaskFormatErrors() {
+        assumeLibarchive()
+        val data = ByteArray(512) + "not an archive".toByteArray()
+        for (bytes in listOf(ByteArray(0), "not an archive".toByteArray(), data)) {
+            assertThrows(ArchiveException::class.java) { read(bytes) }
+        }
+        assertTrue(read(ByteArray(1024)).isEmpty())
+        val gzip = ByteArrayOutputStream()
+        GZIPOutputStream(gzip).use { it.write(data) }
+        assertArrayEquals(data, read(gzip.toByteArray()).values.single())
+        val emptyZip = ByteArrayOutputStream()
+        ZipOutputStream(emptyZip).use { }
+        assertTrue(read(emptyZip.toByteArray()).isEmpty())
+    }
+
     private val content = ("OpenManager \u00f1 \u5206\u5377 ".repeat(20_000)).toByteArray() + randomBytes(100_000)
 
     private fun assumeLibarchive() {
@@ -450,15 +509,23 @@ class ArchiveExtraFormatsAndSplitTest {
         }
     }
 
-    private fun read(bytes: ByteArray): Map<String, ByteArray> =
-        ReadArchive(ByteArrayInputStream(bytes), emptyList()).use { archive ->
+    private fun read(
+        bytes: ByteArray,
+        probe: ArchiveFormatFallback = ArchiveFormatFallback(ArchiveMagic.read(bytes.inputStream())),
+        stream: Boolean = true
+    ): Map<String, ByteArray> = probe.read {
+        val reader = if (stream) ReadArchive(ByteArrayInputStream(bytes), emptyList(), probe)
+            else ReadArchive(ReadChannel(bytes), emptyList(), probe)
+        reader.use { archive ->
+            archive.readFirstHeader()
             val files = linkedMapOf<String, ByteArray>()
             while (true) {
-                val entry = archive.readEntry(Charsets.UTF_8) ?: break
+                val entry = archive.readEntry(StandardCharsets.UTF_8) ?: break
                 files[entry.name] = archive.newDataInputStream().readBytes()
             }
             files
         }
+    }
 
     private fun assertFiles(message: String, expected: Map<String, ByteArray>, actual: Map<String, ByteArray>) {
         assertEquals(message, expected.keys, actual.keys)
