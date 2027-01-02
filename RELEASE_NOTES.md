@@ -1,3 +1,24 @@
+# OpenManager v3.8.50: para PC y teléfonos antiguos
+
+### 📱 Tres APK más, solo en esta versión
+**Para casi todos los teléfonos sigue siendo el de siempre: `OpenManager-v3.8.50-release.apk`.** Estos tres son para otros aparatos, desde Android 6:
+- **`armeabi-v7a`**: teléfonos y televisores de 32 bits. El de siempre también les vale; este ocupa menos.
+- **`x86_64`**: emuladores de PC, Chromebook y tabletas Intel de 64 bits.
+- **`x86`**: emuladores y tabletas Intel de 32 bits.
+
+**Android 5 no es posible**: las bibliotecas de Google que usa la app piden Android 6.
+
+### ⚠️ Lo que no tienen los de 32 bits
+- **El vídeo AV1 solo se ve si el aparato lo reproduce por sí mismo.**
+- **Los plugins de Linux** (Alpine, Ubuntu y los que se apoyan en ellos) no se pueden instalar.
+- **La actividad de las apps con eBPF** no está.
+- **En `x86`, el firewall no bloquea las listas de direcciones IP.** Lo demás del firewall funciona.
+
+Desde la 3.8.51 se publicará solo el APK de siempre. El de `armeabi-v7a` se actualizará a ese, y los de `x86` y `x86_64` se quedan en esta versión.
+
+### 🛠️ Arreglos
+- **La terminal ya no se cierra en algunos teléfonos con Android 6.**
+
 # OpenManager v3.8.49: menos calor, más estable y ZIP dentro de otro ZIP
 
 ### 🌡️ Menos calor y batería
