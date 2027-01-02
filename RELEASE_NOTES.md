@@ -8,6 +8,7 @@
 ### 🛡️ DFRoot y Dead Man
 - **DFRoot protege todo lo que la app cambia con root**, también desde los editores de DEX, los traductores, las bases de datos y los APK. Antes algunas pantallas no lo comprobaban.
 - **Dead Man también vigila el gestor de archivos:** no deja borrar, mover ni renombrar carpetas enteras como `/data`, `/system` o todo el almacenamiento interno.
+- **Los scripts empaquetados con `gzexe` ya se ejecutan como root.** Antes se bloqueaban al limpiar su propia carpeta temporal, con «Protection unavailable».
 - **Más zonas protegidas:** IMEI, calibración y firmware (`/mnt/vendor`, `/nvdata`, `/protect_f`…) y los módulos actualizados del sistema (`/data/apex`).
 
 # OpenManager v3.8.47: elige la letra de la terminal
