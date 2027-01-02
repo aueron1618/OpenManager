@@ -79,10 +79,12 @@ class KeyboardDialogPosition private constructor(
                 val isMovedUp = bottomTop - top >= minKeyboardHeight / 2
                 // At first the height of any keyboard may not be known.
                 if (isMovedUp || !isKeyboardFloating()) floatingMillis = now
-                val isFloating = now - floatingMillis >= FLOATING_KEYBOARD_MILLIS
+                val isFloating = now - floatingMillis >=
+                    if (wasKeyboardFloating) NO_KEYBOARD_WAIT_MILLIS else FLOATING_KEYBOARD_MILLIS
                 // Since Android 11 the keyboard itself tells, and it may do it a little later.
                 val hasKeyboard = isKeyboardShown() ||
                     (isMovedUp && Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
+                if (hasKeyboard || isFloating) wasKeyboardFloating = !hasKeyboard
                 if (hasKeyboard || isFloating || now - waitStartMillis >= waitMaxMillis) {
                     isWaitingForKeyboard = false
                     waitStartMillis = now
@@ -283,7 +285,11 @@ class KeyboardDialogPosition private constructor(
         private const val KEYBOARD_WAIT_MILLIS = 2000L
         private const val HARDWARE_KEYBOARD_WAIT_MILLIS = 600L
         private const val NO_KEYBOARD_WAIT_MILLIS = 300L
-        private const val FLOATING_KEYBOARD_MILLIS = 500L
+        private const val FLOATING_KEYBOARD_MILLIS = 1500L
+
+        /** How it was the last time. A floating keyboard looks like one whose height is not known yet. */
+        private var wasKeyboardFloating = false
+
         private const val LOOK_INTERVAL_MILLIS = 30L
         /** How long the dialog has to be still before it can be seen. */
         private const val SETTLE_MILLIS = 90L
