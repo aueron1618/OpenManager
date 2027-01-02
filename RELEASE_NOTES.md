@@ -12,6 +12,9 @@
 - **Los scripts empaquetados con `gzexe` ya se ejecutan como root.** Antes se bloqueaban al crear o limpiar su propia carpeta temporal, a veces con «Protection unavailable».
 - **Más zonas protegidas:** IMEI, calibración y firmware (`/mnt/vendor`, `/nvdata`, `/protect_f`…) y los módulos actualizados del sistema (`/data/apex`).
 
+### 🖼️ Lista de archivos
+- **Los iconos ya no parpadean al dejar de deslizar.** Los de los APK, que ya estaban cargados, se borraban y se cargaban otra vez.
+
 ### ⚙️ Ajustes
 - **El mensaje «Terminado: …» al copiar, mover o extraer se puede quitar** en Ajustes › «Avisar al terminar una tarea». Si algo falla, se avisa siempre.
 
