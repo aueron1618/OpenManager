@@ -11,6 +11,7 @@ import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewTreeObserver
@@ -75,10 +76,13 @@ class KeyboardDialogPosition private constructor(
                 if (waitStartMillis == 0L) waitStartMillis = now
                 // It waits at the bottom of the screen, and only the keyboard takes it up from there.
                 bottomTop = maxOf(bottomTop, top)
+                val isMovedUp = bottomTop - top >= minKeyboardHeight / 2
                 // At first the height of any keyboard may not be known.
-                if (!isKeyboardFloating()) floatingMillis = now
-                val isFloating = now - floatingMillis >= NO_KEYBOARD_WAIT_MILLIS
-                val hasKeyboard = isKeyboardShown() || bottomTop - top >= minKeyboardHeight / 2
+                if (isMovedUp || !isKeyboardFloating()) floatingMillis = now
+                val isFloating = now - floatingMillis >= FLOATING_KEYBOARD_MILLIS
+                // Since Android 11 the keyboard itself tells, and it may do it a little later.
+                val hasKeyboard = isKeyboardShown() ||
+                    (isMovedUp && Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
                 if (hasKeyboard || isFloating || now - waitStartMillis >= waitMaxMillis) {
                     isWaitingForKeyboard = false
                     waitStartMillis = now
@@ -160,6 +164,16 @@ class KeyboardDialogPosition private constructor(
         return bottom - visibleFrame.bottom >= minKeyboardHeight
     }
 
+    /** There is a hardware keyboard, and the one on the screen does not come up with it. */
+    private fun isHardwareKeyboardAlone(): Boolean {
+        val configuration = decorView.resources.configuration
+        return configuration.keyboard != Configuration.KEYBOARD_NOKEYS &&
+            configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO &&
+            Settings.Secure.getInt(
+                decorView.context.contentResolver, "show_ime_with_hard_keyboard", 0
+            ) == 0
+    }
+
     /** It is on the screen and leaves it free, so the dialog does not have to wait. */
     private fun isKeyboardFloating(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -184,9 +198,7 @@ class KeyboardDialogPosition private constructor(
             isWaitingForKeyboard = true
             window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
             decorView.alpha = 0f
-            val configuration = decorView.resources.configuration
-            if (configuration.keyboard != Configuration.KEYBOARD_NOKEYS &&
-                configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO) {
+            if (isHardwareKeyboardAlone()) {
                 waitMaxMillis = HARDWARE_KEYBOARD_WAIT_MILLIS
             }
             // It runs once the window is there.
@@ -268,6 +280,7 @@ class KeyboardDialogPosition private constructor(
         private const val KEYBOARD_WAIT_MILLIS = 2000L
         private const val HARDWARE_KEYBOARD_WAIT_MILLIS = 600L
         private const val NO_KEYBOARD_WAIT_MILLIS = 300L
+        private const val FLOATING_KEYBOARD_MILLIS = 500L
         private const val LOOK_INTERVAL_MILLIS = 30L
         /** How long the dialog has to be still before it can be seen. */
         private const val SETTLE_MILLIS = 90L
