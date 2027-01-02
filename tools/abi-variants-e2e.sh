@@ -38,7 +38,7 @@ adb shell am start -W -n $PKG/$J.viewer.text.TextEditorActivity -a android.inten
 adb shell am force-stop $PKG
 case "$ABI $(adb shell getprop ro.product.cpu.abi | tr -d '\r')" in armeabi-v7a\ x86*)
     # What runs ARM code there asks for the new process with CLONE_SETTLS and no address, and Linux
-    # answers EFAULT: no terminal can be opened, in any app.
+    # answers EFAULT: native ARM code cannot fork.
     echo "NOTE  the terminal needs a processor that is really ARM" ;;
 *)
     adb shell am start -W -n $PKG/$J.terminal.TerminalActivity >/dev/null 2>&1; sleep 10; adb shell input text 'echo%som$((40+2))\>/sdcard/om_abi/t.txt'; adb shell input keyevent 66; sleep 4; shot 5-terminal

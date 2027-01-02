@@ -61,6 +61,7 @@ class KeyboardDialogPosition private constructor(
     private var waitStartMillis = 0L
     private var waitMaxMillis = KEYBOARD_WAIT_MILLIS
     private var floatingMillis = 0L
+    private var keyboardMillis = -KEYBOARD_GONE_MILLIS
     private var bottomTop = 0
     private var lastTop = 0
     private var lastMoveMillis = 0L
@@ -113,7 +114,16 @@ class KeyboardDialogPosition private constructor(
 
     /** Whether the dialog has been moved. */
     private fun update(): Boolean {
-        isAboveKeyboard = isKeyboardShown()
+        val now = SystemClock.uptimeMillis()
+        val isShown = isKeyboardShown()
+        if (isShown) {
+            keyboardMillis = now
+        } else if (now - keyboardMillis < KEYBOARD_GONE_MILLIS) {
+            // While it starts, Android 11 says that it is there, that it is not, and that it is again.
+            updateAgainLater()
+            return false
+        }
+        isAboveKeyboard = isShown
         // Until Android 10 nobody tells when the keyboard leaves, and the dialog would stay at the
         // bottom. In the middle, the system itself keeps it in the room above the keyboard.
         val isAtBottom = isAboveKeyboard && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -299,6 +309,8 @@ class KeyboardDialogPosition private constructor(
         private const val UPDATE_AGAIN_DELAY_MILLIS = 300L
         private const val SHOW_KEYBOARD_DELAY_MILLIS = 100L
         private const val SHOW_KEYBOARD_ATTEMPTS = 8
+        /** Less than [UPDATE_AGAIN_DELAY_MILLIS], that looks at it again. */
+        private const val KEYBOARD_GONE_MILLIS = 250L
         private const val VERTICAL_INSET_DP = 8
 
         /** How long the keyboard may take to come up before the dialog appears without it. */
