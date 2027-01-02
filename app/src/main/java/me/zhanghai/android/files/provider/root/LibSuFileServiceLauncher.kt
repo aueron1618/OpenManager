@@ -40,7 +40,7 @@ object LibSuFileServiceLauncher {
 
     @Volatile
     private var lastLaunchFailureMillis = 0L
-    private const val FAILURE_COOLDOWN_MILLIS = 6000L
+    const val FAILURE_COOLDOWN_MILLIS = 6000L
     private const val LOG_TAG = "LibSuFileService"
 
     init {
@@ -77,7 +77,14 @@ object LibSuFileServiceLauncher {
         return lastLaunchFailureMillis > 0L && elapsed in 0 until FAILURE_COOLDOWN_MILLIS
     }
 
+    /** The last start took too long, which says nothing about having root: it is worth trying again. */
+    fun isInTimeoutCooldown(): Boolean = isInFailureCooldown() && isLastFailureTimeout
+
+    @Volatile
+    private var isLastFailureTimeout = false
+
     private fun onLaunchFailure(reason: String) {
+        isLastFailureTimeout = false
         lastLaunchFailureMillis = System.currentTimeMillis()
         Log.w(LOG_TAG, "No root file service: $reason")
     }
@@ -278,6 +285,7 @@ object LibSuFileServiceLauncher {
                     } catch (e: TimeoutCancellationException) {
                         if (Looper.myLooper() != Looper.getMainLooper()) hasTimedOut = true
                         onLaunchFailure("the service did not start in time")
+                        isLastFailureTimeout = true
                         throw RemoteFileSystemException(e)
                     }
                 }
