@@ -12,6 +12,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewTreeObserver
@@ -22,6 +23,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import me.zhanghai.android.files.BuildConfig
 import me.zhanghai.android.files.util.dpToDimensionPixelSize
 
 /**
@@ -85,7 +87,12 @@ class KeyboardDialogPosition private constructor(
                 val hasKeyboard = isKeyboardShown() ||
                     (isMovedUp && Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
                 if (hasKeyboard || isFloating) wasKeyboardFloating = !hasKeyboard
-                if (hasKeyboard || isFloating || now - waitStartMillis >= waitMaxMillis) {
+                // The window goes up some time before that, and then the keyboard is certain.
+                val maxMillis = if (isMovedUp) maxOf(waitMaxMillis, MOVED_UP_WAIT_MILLIS) else waitMaxMillis
+                if (hasKeyboard || isFloating || now - waitStartMillis >= maxMillis) {
+                    if (BuildConfig.DEBUG) {
+                        Log.d(TAG, "seen after ${now - waitStartMillis} ms: keyboard=$hasKeyboard floating=$isFloating up=$isMovedUp")
+                    }
                     isWaitingForKeyboard = false
                     waitStartMillis = now
                     lastMoveMillis = now
@@ -256,33 +263,47 @@ class KeyboardDialogPosition private constructor(
                         return
                     }
                     decorView.viewTreeObserver.removeOnWindowFocusChangeListener(this)
-                    decorView.postDelayed({
-                        if (!dialog.isShowing) {
-                            return@postDelayed
-                        }
-                        val view = dialog.currentFocus?.takeIf { it.onCheckIsTextEditor() }
-                        val isComing = view?.context?.getSystemService(InputMethodManager::class.java)
-                            ?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT) == true
-                        if (!isComing && isWaitingForKeyboard && waitStartMillis != 0L) {
-                            // Unless the one that the window asked for is on its way.
-                            waitMaxMillis = SystemClock.uptimeMillis() - waitStartMillis +
-                                NO_KEYBOARD_WAIT_MILLIS
-                        }
-                    }, SHOW_KEYBOARD_DELAY_MILLIS)
+                    decorView.postDelayed({ showKeyboard(SHOW_KEYBOARD_ATTEMPTS) }, SHOW_KEYBOARD_DELAY_MILLIS)
                 }
             }
         )
     }
 
+    /** It is refused until the keyboard knows the field, which takes a while if it was not running. */
+    private fun showKeyboard(attempts: Int) {
+        if (!dialog.isShowing) {
+            return
+        }
+        val view = dialog.currentFocus?.takeIf { it.onCheckIsTextEditor() }
+        val manager = decorView.context.getSystemService(InputMethodManager::class.java)
+        if (view != null && manager?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT) == true) {
+            return
+        }
+        if (view != null && attempts > 1 && isWaitingForKeyboard && !isKeyboardShown()) {
+            decorView.postDelayed({ showKeyboard(attempts - 1) }, SHOW_KEYBOARD_DELAY_MILLIS)
+        } else if (isWaitingForKeyboard && waitStartMillis != 0L &&
+            (view == null || manager?.enabledInputMethodList.isNullOrEmpty())
+        ) {
+            // Unless the one that the window asked for is on its way.
+            waitMaxMillis = minOf(
+                waitMaxMillis, SystemClock.uptimeMillis() - waitStartMillis + NO_KEYBOARD_WAIT_MILLIS
+            )
+        }
+    }
+
     companion object {
+        private const val TAG = "OMKeyboard"
+
         /** More than a navigation bar and the bar of a keyboard, less than any keyboard. */
         private const val MIN_KEYBOARD_HEIGHT_DP = 100
         private const val UPDATE_AGAIN_DELAY_MILLIS = 300L
         private const val SHOW_KEYBOARD_DELAY_MILLIS = 100L
+        private const val SHOW_KEYBOARD_ATTEMPTS = 8
         private const val VERTICAL_INSET_DP = 8
 
         /** How long the keyboard may take to come up before the dialog appears without it. */
         private const val KEYBOARD_WAIT_MILLIS = 2000L
+        private const val MOVED_UP_WAIT_MILLIS = 5000L
         private const val HARDWARE_KEYBOARD_WAIT_MILLIS = 600L
         private const val NO_KEYBOARD_WAIT_MILLIS = 300L
         private const val FLOATING_KEYBOARD_MILLIS = 1500L
