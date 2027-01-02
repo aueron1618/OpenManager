@@ -36,6 +36,8 @@ object SyscallReaderMonitor {
         monitorJob = scope.launch {
             val pidList = mutableSetOf<Int>()
             pidList.add(pid)
+            var lastActivity: List<Long>? = null
+            var waitMillis = MIN_WAIT_MILLIS
 
             while (isActive && ScriptExecutionManager.isRunning()) {
                 val currentPid = ScriptExecutionManager.activePid
@@ -76,6 +78,7 @@ object SyscallReaderMonitor {
                 }
 
                 // 2. Read /proc/<pid>/io
+                var activity: List<Long>? = null
                 runCatching {
                     val ioFile = File("/proc/$currentPid/io")
                     if (ioFile.exists() && ioFile.canRead()) {
@@ -91,6 +94,8 @@ object SyscallReaderMonitor {
                                 line.startsWith("write_bytes:") -> wbytes = line.substringAfter(":").trim().toLongOrNull() ?: 0L
                             }
                         }
+                        // Not while it runs something, which has counters of its own.
+                        if (pidList.size == 1) activity = listOf(syscr, syscw)
                         if (syscr > 0L || syscw > 0L) {
                             BinaryTracerEngine.updateProcIo(syscr, syscw, rbytes, wbytes)
                         }
@@ -117,13 +122,23 @@ object SyscallReaderMonitor {
                 pidList.add(currentPid)
 
                 readSentinelCounters()
-                delay(500) // Counters only: 2 samples/s is plenty and halves the overhead
+                // Counters only: 2 samples/s is plenty. A shell that waits for a command, maybe for hours
+                // and in the background, is looked at less and less.
+                waitMillis = nextWait(waitMillis, activity != null && activity == lastActivity)
+                lastActivity = activity
+                delay(waitMillis)
             }
             // The sentinel writes its last counts as the script ends.
             delay(300)
             readSentinelCounters()
         }
     }
+
+    internal fun nextWait(waitMillis: Long, isIdle: Boolean): Long =
+        if (isIdle) (waitMillis * 2).coerceAtMost(MAX_WAIT_MILLIS) else MIN_WAIT_MILLIS
+
+    private const val MIN_WAIT_MILLIS = 500L
+    private const val MAX_WAIT_MILLIS = 4000L
 
     /** `{"openat":12,"unlinkat":3}` from om-sentinel, when the script runs under it. */
     fun readSentinelCounters() {
