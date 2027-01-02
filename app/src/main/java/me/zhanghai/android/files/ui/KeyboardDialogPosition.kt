@@ -12,6 +12,7 @@ import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewTreeObserver
+import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import androidx.appcompat.app.AlertDialog
@@ -46,6 +47,25 @@ class KeyboardDialogPosition private constructor(
     private var isLocationStale = false
     private var lastInsets: WindowInsetsCompat? = null
 
+    /**
+     * The dialog came up in the middle and then went down to the keyboard. While the keyboard is on
+     * its way the dialog cannot be seen, so that it appears where it stays.
+     */
+    private var isWaitingForKeyboard = false
+
+    private val appearRunnable = Runnable {
+        decorView.animate().alpha(1f).setDuration(APPEAR_DURATION_MILLIS).start()
+    }
+
+    private val stopWaitingRunnable = Runnable {
+        if (isWaitingForKeyboard) {
+            // There is no keyboard, or it is a floating one.
+            isWaitingForKeyboard = false
+            update()
+            decorView.postDelayed(appearRunnable, SETTLE_DELAY_MILLIS)
+        }
+    }
+
     /** Whether the dialog was put above the keyboard the last time that something changed. */
     var isAboveKeyboard = false
         private set
@@ -53,7 +73,12 @@ class KeyboardDialogPosition private constructor(
     /** Whether the dialog has been moved. */
     private fun update(): Boolean {
         isAboveKeyboard = isKeyboardShown()
-        val gravity = if (isAboveKeyboard) {
+        if (isAboveKeyboard && isWaitingForKeyboard) {
+            isWaitingForKeyboard = false
+            decorView.removeCallbacks(stopWaitingRunnable)
+            decorView.postDelayed(appearRunnable, SETTLE_DELAY_MILLIS)
+        }
+        val gravity = if (isAboveKeyboard || isWaitingForKeyboard) {
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         } else {
             Gravity.CENTER
@@ -119,6 +144,14 @@ class KeyboardDialogPosition private constructor(
             window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE
         }
         window.setSoftInputMode(state or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        disableMoveAnimation(window)
+        if (showKeyboard) {
+            isWaitingForKeyboard = true
+            window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            decorView.alpha = 0f
+            // It counts from when the window is there.
+            decorView.postDelayed(stopWaitingRunnable, KEYBOARD_WAIT_MILLIS)
+        }
         ViewCompat.setOnApplyWindowInsetsListener(decorView) { view, insets ->
             // Not for the same ones again, which asking for the location may bring.
             if (insets != lastInsets) {
@@ -135,6 +168,22 @@ class KeyboardDialogPosition private constructor(
         if (showKeyboard) {
             showKeyboardOnceFocused()
         }
+    }
+
+    /** Android slides a window that changes its place, and this one seemed to fall. */
+    private fun disableMoveAnimation(window: Window) {
+        val attributes = window.attributes
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            attributes.setCanPlayMoveAnimation(false)
+        } else {
+            try {
+                val field = WindowManager.LayoutParams::class.java.getField("privateFlags")
+                field.setInt(attributes, field.getInt(attributes) or PRIVATE_FLAG_NO_MOVE_ANIMATION)
+            } catch (_: Exception) {
+                // It slides, as before.
+            }
+        }
+        window.attributes = attributes
     }
 
     /**
@@ -167,6 +216,15 @@ class KeyboardDialogPosition private constructor(
         private const val UPDATE_AGAIN_DELAY_MILLIS = 300L
         private const val SHOW_KEYBOARD_DELAY_MILLIS = 100L
         private const val VERTICAL_INSET_DP = 8
+
+        /** How long the keyboard may take to come up before the dialog appears without it. */
+        private const val KEYBOARD_WAIT_MILLIS = 600L
+        /** For the window to be in its new place. */
+        private const val SETTLE_DELAY_MILLIS = 50L
+        private const val APPEAR_DURATION_MILLIS = 120L
+
+        /** Of WindowManager.LayoutParams, which has a method for it since Android 14. */
+        private const val PRIVATE_FLAG_NO_MOVE_ANIMATION = 0x00000040
 
         /** Takes away the 80dp of margin that would be left between the dialog and the keyboard. */
         fun prepare(builder: MaterialAlertDialogBuilder) {
