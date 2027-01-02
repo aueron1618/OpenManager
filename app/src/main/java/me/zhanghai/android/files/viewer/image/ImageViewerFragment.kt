@@ -51,7 +51,10 @@ import me.zhanghai.android.files.util.createIntent
 import me.zhanghai.android.files.util.createSendImageIntent
 import me.zhanghai.android.files.util.createSendStreamIntent
 import me.zhanghai.android.files.util.extraPath
+import me.zhanghai.android.files.util.LongPathLists
 import me.zhanghai.android.files.util.extraPathList
+import me.zhanghai.android.files.util.longPathList
+import me.zhanghai.android.files.util.putLongPathList
 import me.zhanghai.android.files.util.finish
 import me.zhanghai.android.files.util.getState
 import me.zhanghai.android.files.util.mediumAnimTime
@@ -72,7 +75,17 @@ class ImageViewerFragment : Fragment(), ConfirmDeleteDialogFragment.Listener {
      * state reached ~2 MB and Android closed the app when it went to the background (a screenshot
      * was enough), with TransactionTooLargeException.
      */
-    private val argsPaths by lazy { requireActivity().intent.extraPathList }
+    private val argsPaths by lazy {
+        val intent = requireActivity().intent
+        // Over 1,000 they are not in the intent, but in memory.
+        intent.longPathList ?: intent.extraPathList
+    }
+
+    /** Where a selection too long for an intent or a saved state is kept in memory. */
+    private var selectionKey = UUID.randomUUID().toString()
+
+    /** What was on screen when the system closed the app, which had the whole list in memory. */
+    private var restoredUri: String? = null
 
     private lateinit var paths: MutableList<Path>
 
@@ -116,8 +129,17 @@ class ImageViewerFragment : Fragment(), ConfirmDeleteDialogFragment.Listener {
         )
         state?.removedUris?.let { removedUris += UriListCodec.decode(it) }
         val removed = removedUris.toSet()
-        paths = argsPaths.filterNot { it.toUri().toString() in removed }.toMutableList()
-        state?.selectedUris?.let { savedSelected ->
+        paths = if (removed.isEmpty()) {
+            argsPaths.toMutableList()
+        } else {
+            argsPaths.filterNot { it.toUri().toString() in removed }.toMutableList()
+        }
+        state?.selectionKey?.let { key ->
+            selectionKey = key
+            LongPathLists.get(key)?.mapTo(selectedUris) { it.toUri().toString() }
+        }
+        restoredUri = state?.currentUri
+        state?.selectedUris?.takeIf { state.selectionKey == null }?.let { savedSelected ->
             val validUris = paths.mapTo(HashSet()) { it.toUri().toString() }
             selectedUris += UriListCodec.decode(savedSelected).filter { it in validUris }
         }
@@ -200,6 +222,12 @@ class ImageViewerFragment : Fragment(), ConfirmDeleteDialogFragment.Listener {
             return
         }
 
+        restoredUri?.let { uri ->
+            restoredUri = null
+            // The list may be shorter than the one whose position the pager saved.
+            val index = paths.indexOfFirst { it.toUri().toString() == uri }
+            if (index >= 0) binding.viewPager.setCurrentItem(index, false)
+        }
         updateTitle()
         updateActivityResult()
     }
@@ -274,9 +302,18 @@ class ImageViewerFragment : Fragment(), ConfirmDeleteDialogFragment.Listener {
         } else {
             null
         }) ?: hiddenVideo
+        val isLongSelection = selectedUris.size > LongPathLists.INTENT_SIZE_MAX
+        val isLongList = argsPaths.size > LongPathLists.INTENT_SIZE_MAX
         outState.putState(
             State(
-                UriListCodec.encode(removedUris), UriListCodec.encode(selectedUris),
+                UriListCodec.encode(removedUris),
+                UriListCodec.encode(if (isLongSelection) emptyList() else selectedUris),
+                if (isLongSelection) LongPathLists.keep(selectedPaths(), selectionKey) else null,
+                if (isLongList && this::binding.isInitialized) {
+                    paths.getOrNull(binding.viewPager.currentItem)?.toUri()?.toString()
+                } else {
+                    null
+                },
                 archivePages.name, video?.path?.toUri()?.toString(), video?.positionMs ?: 0,
                 video?.isPlaying ?: false
             )
@@ -362,7 +399,13 @@ class ImageViewerFragment : Fragment(), ConfirmDeleteDialogFragment.Listener {
         if (selected.isNotEmpty()) {
             requireActivity().setResult(
                 Activity.RESULT_OK,
-                Intent().apply { extraPathList = selected }
+                Intent().apply {
+                    if (selected.size > LongPathLists.INTENT_SIZE_MAX) {
+                        putLongPathList(selected, selectionKey)
+                    } else {
+                        extraPathList = selected
+                    }
+                }
             )
         } else {
             requireActivity().setResult(Activity.RESULT_CANCELED, null)
@@ -568,6 +611,8 @@ class ImageViewerFragment : Fragment(), ConfirmDeleteDialogFragment.Listener {
     private class State(
         val removedUris: ByteArray,
         val selectedUris: ByteArray,
+        val selectionKey: String?,
+        val currentUri: String?,
         val archivePagesName: String,
         val videoUri: String?,
         val videoPositionMs: Long,

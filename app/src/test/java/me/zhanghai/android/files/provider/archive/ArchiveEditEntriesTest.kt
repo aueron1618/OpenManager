@@ -5,6 +5,7 @@
 
 package me.zhanghai.android.files.provider.archive
 
+import java8.nio.file.Path
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
+import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
@@ -66,6 +68,64 @@ class ArchiveEditEntriesTest {
         assertEquals("a (1).txt", ArchiveWriteBack.copyName(names, "", "a.txt"))
         assertEquals("res (1)", ArchiveWriteBack.copyName(names, "", "res"))
         assertEquals("lib/a.txt", ArchiveWriteBack.copyName(names, "lib/", "a.txt"))
+    }
+
+    /** TG 1664: a file of a ZIP that is inside another ZIP could not be deleted. */
+    @Test
+    fun changeAZipInsideAnother() {
+        val inner = archive("1.zip", "1/app.apk" to "apk", "1/b.txt" to "B")
+        val outer = File(dir, "2.zip")
+        ZipOutputStream(outer.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("in/1.zip"))
+            zip.write(inner.readBytes())
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("other.txt"))
+            zip.write("other".toByteArray())
+            zip.closeEntry()
+        }
+        fun taken(): File = File(dir, "taken.zip").also { file ->
+            ZipFile(outer).use { zip -> file.writeBytes(zip.getInputStream(zip.getEntry("in/1.zip")).readBytes()) }
+        }
+        val removed = ArchiveWriteBack.changeInside(outer, "in/1.zip", dir) {
+            ArchiveWriteBack.deleteIn(it, listOf("1/app.apk"), dir)
+        }
+        assertEquals(listOf("1/app.apk"), removed)
+        assertEquals(mapOf("1/b.txt" to "B"), contents(taken()))
+        assertEquals("other", contents(outer)["other.txt"])
+
+        // One that fails leaves the outer one as it was, and nothing behind.
+        val before = outer.readBytes()
+        val files = dir.list()!!.toSet()
+        try {
+            ArchiveWriteBack.changeInside(outer, "in/1.zip", dir) {
+                ArchiveWriteBack.deleteIn(it, listOf("no.txt"), dir)
+            }
+            fail()
+        } catch (_: java.io.IOException) {
+        }
+        assertTrue(before.contentEquals(outer.readBytes()))
+        assertEquals(files, dir.list()!!.toSet())
+    }
+
+    /** A path with only what is used here: the file systems of Android are not in these tests. */
+    private fun path(name: String): Path = Proxy.newProxyInstance(
+        Path::class.java.classLoader, arrayOf(Path::class.java)
+    ) { proxy, method, args ->
+        when (method.name) {
+            "toString" -> name
+            "hashCode" -> name.hashCode()
+            "equals" -> proxy === args[0] || args[0]?.toString() == name
+            "startsWith" -> name == args[0].toString() || name.startsWith("${args[0]}/")
+            else -> throw UnsupportedOperationException(method.name)
+        }
+    } as Path
+
+    @Test
+    fun anArchiveThatWouldGoIntoItself() {
+        val zip = path("/a/2.zip")
+        assertTrue(ArchiveWriteBack.isInsideAny(zip, listOf(zip)))
+        assertTrue(ArchiveWriteBack.isInsideAny(zip, listOf(path("/b"), path("/a"))))
+        assertFalse(ArchiveWriteBack.isInsideAny(zip, listOf(path("/a/2"), path("/a/1.zip"))))
     }
 
     @Test

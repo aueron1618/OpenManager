@@ -1,0 +1,157 @@
+name: APKs for other processors
+
+# One APK for each of armeabi-v7a, x86 and x86_64, on its own. The APK for phones is built in
+# android.yml, which knows nothing of these. With a tag, they are added to its release when all of
+# them have started without a crash.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release to add them to (empty: only build and test)'
+        default: ''
+  push:
+    branches: [ 'abi/**' ]
+
+concurrency:
+  group: abi-variants-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.abi }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [ 'armeabi-v7a', 'x86', 'x86_64' ]
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: true
+        ref: ${{ inputs.tag || github.ref }}
+    - uses: actions/setup-java@v4
+      with:
+        distribution: 'temurin'
+        java-version: '21'
+        cache: 'gradle'
+    - name: Cache om-extract (Rust)
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          native/om-extract/target
+        key: om-extract-${{ runner.os }}-${{ hashFiles('native/om-extract/Cargo.lock', 'native/om-extract/Cargo.toml', 'native/om-extract/src/**', 'native/krakatau2/**', 'native/om-vault/Cargo.toml', 'native/om-vault/src/**', 'native/om-box/Cargo.toml', 'native/om-box/src/**', 'native/om-launcher/om_launcher.c') }}
+        restore-keys: om-extract-${{ runner.os }}-
+    - name: Ensure Signing Keystore
+      env:
+        RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+      run: if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > release.keystore; fi
+    - name: Build
+      run: |
+        chmod +x gradlew
+        ./gradlew assembleRelease -PomAbi=${{ matrix.abi }} --stacktrace
+        mkdir out && cp app/build/outputs/apk/release/app-release.apk out/${{ matrix.abi }}.apk
+    - name: Only that processor, Android 6 or later, and signed as the others
+      run: |
+        unzip -l out/*.apk | grep -oE 'lib/[^/]+/.*\.so' | sort | tee libs.txt
+        [ "$(cut -d/ -f2 libs.txt | sort -u)" = "${{ matrix.abi }}" ]
+        tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+        "$tools/aapt2" dump badging out/*.apk | grep -E "^package|^minSdk|^sdkVersion|native-code"
+        "$tools/apksigner" verify --print-certs out/*.apk | grep -i "SHA-256 digest" | head -1
+        ls -l out
+    - uses: actions/upload-artifact@v4
+      with:
+        name: apk-${{ matrix.abi }}
+        path: out/
+        retention-days: 10
+
+  start:
+    name: ${{ matrix.abi }} on Android API ${{ matrix.api }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { abi: 'x86_64', api: 23, arch: 'x86_64', target: 'default' }
+        - { abi: 'x86_64', api: 30, arch: 'x86_64', target: 'default' }
+        - { abi: 'x86_64', api: 35, arch: 'x86_64', target: 'google_apis' }
+        - { abi: 'x86', api: 23, arch: 'x86', target: 'default' }
+        - { abi: 'x86', api: 26, arch: 'x86', target: 'default' }
+        - { abi: 'x86', api: 30, arch: 'x86', target: 'google_apis' }
+        # This image runs programs for ARM of 32 bits too.
+        - { abi: 'armeabi-v7a', api: 30, arch: 'x86', target: 'google_apis' }
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ github.ref }}
+    - uses: actions/download-artifact@v4
+      with:
+        name: apk-${{ matrix.abi }}
+        path: apk/
+    - name: Enable KVM
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+    - uses: reactivecircus/android-emulator-runner@v2
+      with:
+        api-level: ${{ matrix.api }}
+        arch: ${{ matrix.arch }}
+        target: ${{ matrix.target }}
+        profile: pixel_6
+        heap-size: 256M
+        ram-size: 3072M
+        disable-animations: true
+        emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio
+        script: bash tools/abi-variants-e2e.sh apk/${{ matrix.abi }}.apk ${{ matrix.abi }}
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: start-${{ matrix.abi }}-${{ matrix.api }}
+        path: out/
+        retention-days: 5
+
+  publish:
+    name: Add them to the release
+    needs: start
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: apk-*
+        path: apk/
+        merge-multiple: true
+    - run: |
+        gh release download "$TAG" -p SHA256SUMS.txt
+        cp SHA256SUMS.txt before.txt
+        for abi in armeabi-v7a x86 x86_64; do
+          name="OpenManager-$TAG-$abi.apk"
+          mv "apk/$abi.apk" "$name"
+          grep -v " $name\$" SHA256SUMS.txt > sums || true
+          sha256sum "$name" >> sums
+          mv sums SHA256SUMS.txt
+          gh release upload "$TAG" "$name" --clobber
+        done
+        gh release upload "$TAG" SHA256SUMS.txt --clobber
+        # The same sums in the text of the release.
+        gh release view "$TAG" --json body -q .body > body.md
+        python3 - <<'P'
+        body, before, after = (open(f).read() for f in ("body.md", "before.txt", "SHA256SUMS.txt"))
+        body = body.replace("\r\n", "\n")
+        assert before.strip() in body
+        open("body.md", "w").write(body.replace(before.strip(), after.strip()))
+        P
+        gh release edit "$TAG" --notes-file body.md

@@ -121,6 +121,7 @@ class KeystoreGeneratorDialogFragment : AppCompatDialogFragment() {
             layoutAdvanced.visibility = if (isChecked) View.VISIBLE else View.GONE
         }
 
+        dialog.setCanceledOnTouchOutside(false)
         btnCancel.setOnClickListener {
             dialog.dismiss()
         }

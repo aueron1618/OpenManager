@@ -942,7 +942,33 @@ object UpdateChecker {
         }
     }
 
-    suspend fun fetchLatestRelease(context: Context): ReleaseInfo? = withContext(Dispatchers.IO) {
+    suspend fun fetchLatestRelease(context: Context): ReleaseInfo? {
+        val release = fetchNewestRelease(context) ?: return null
+        if (BuildConfig.OM_ABI.isEmpty()) return release
+        return withContext(Dispatchers.IO) { forAbi(release, BuildConfig.OM_ABI, ::isApkPublished) }
+    }
+
+    /**
+     * The APKs for one kind of processor are not in every release, and the usual one is only for ARM:
+     * it cannot be installed on a PC. Null: that release has nothing for this app.
+     */
+    internal fun forAbi(
+        release: ReleaseInfo,
+        abi: String,
+        isPublished: (ReleaseInfo) -> Boolean
+    ): ReleaseInfo? {
+        val name = "OpenManager-${release.tagName}-$abi.apk"
+        release.assets.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            ?.let { return release.copy(targetAsset = it) }
+        // The one for phones has it too.
+        if (abi == "armeabi-v7a") return release
+        // The feed of releases does not tell the files that they have.
+        val url = "https://github.com/$GITHUB_REPO/releases/download/${release.tagName}/$name"
+        val guess = release.copy(assets = emptyList(), targetAsset = ReleaseAsset(name, 0L, url))
+        return guess.takeIf { release.assets.size <= 1 && isPublished(it) }
+    }
+
+    private suspend fun fetchNewestRelease(context: Context): ReleaseInfo? = withContext(Dispatchers.IO) {
         val isDebug = isDebugBuild(context)
         val curVer = BuildConfig.VERSION_NAME
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)

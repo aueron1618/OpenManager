@@ -136,6 +136,7 @@ object BatchRenameDialog {
             .setNegativeButton(android.R.string.cancel, null)
             .create()
             .bindToLifecycle(activity)
+        dialog.setCanceledOnTouchOutside(false)
 
         var plan: List<BatchRenameEngine.Item> = emptyList()
 

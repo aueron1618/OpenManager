@@ -246,6 +246,7 @@ class ApkQuickEditDialogFragment : AppCompatDialogFragment() {
             .setPositiveButton(android.R.string.ok, null)
             .setNegativeButton(android.R.string.cancel, null)
             .create()
+        alertDialog.setCanceledOnTouchOutside(false)
 
         alertDialog.setOnShowListener {
             val saveBtn = alertDialog.getButton(AlertDialog.BUTTON_POSITIVE)

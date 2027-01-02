@@ -57,6 +57,7 @@ class EditExternalStorageShortcutDialogFragment : AppCompatDialogFragment() {
             .setNeutralButton(R.string.remove) { _, _ -> remove() }
             .create()
             .apply {
+                setCanceledOnTouchOutside(false)
                 window!!.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
                 // Override the listener here so that we have control over when to close the dialog.
                 setOnShowListener {

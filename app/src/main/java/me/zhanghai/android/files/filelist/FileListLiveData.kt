@@ -5,6 +5,9 @@
 
 package me.zhanghai.android.files.filelist
 
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.collection.LruCache
 import java8.nio.file.DirectoryIteratorException
 import java8.nio.file.Path
@@ -19,6 +22,7 @@ import me.zhanghai.android.files.provider.common.toByteString
 import me.zhanghai.android.files.provider.linux.AppStoragePaths
 import me.zhanghai.android.files.provider.linux.LinuxPath
 import me.zhanghai.android.files.provider.linux.isLinuxPath
+import me.zhanghai.android.files.provider.root.LibSuFileServiceLauncher
 import me.zhanghai.android.files.provider.root.RootFileService
 import me.zhanghai.android.files.provider.root.ShizukuFileServiceLauncher
 import me.zhanghai.android.files.provider.root.ShizukuManager
@@ -111,6 +115,26 @@ object DirectorySnapshotCache {
 class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List<FileItem>>>() {
     private var future: Future<*>? = null
 
+    // All this before the first load, which uses it.
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var serviceRetries = 0
+
+    /** Right after the phone starts the root service may be late: the folder is not really empty. */
+    private val retryForService = Runnable {
+        if (hasActiveObservers() && serviceRetries < SERVICE_RETRIES_MAX) {
+            ++serviceRetries
+            loadValue(false)
+        }
+    }
+
+    private val changePace = FolderChangePace()
+    private var isChangePending = false
+    private val loadAfterPause = Runnable {
+        isChangePending = false
+        onChangeObserved()
+    }
+
     private val observer: PathObserver
 
     @Volatile
@@ -138,11 +162,18 @@ class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List
             AppStoragePaths.isOfAnotherApp(path.toString(), application.packageName) &&
             ShizukuManager.ready()
 
-    fun loadValue() {
+    fun loadValue() = loadValue(false)
+
+    /** [isAutomatic]: after a change that the system told of, which is not shown as loading. */
+    private fun loadValue(isAutomatic: Boolean) {
         future?.cancel(true)
-        val currentOrCached = value?.value ?: DirectorySnapshotCache.get(path)
-        value = Loading(currentOrCached)
+        mainHandler.removeCallbacks(retryForService)
+        if (!isAutomatic || value !is Success) {
+            val currentOrCached = value?.value ?: DirectorySnapshotCache.get(path)
+            value = Loading(currentOrCached)
+        }
         future = DIRECTORY_LOAD_EXECUTOR.submit {
+            val startMillis = SystemClock.elapsedRealtime()
             val resultState = try {
                 val childPaths = ArrayList<Path>(128)
                 path.newDirectoryStream().use { directoryStream ->
@@ -267,7 +298,11 @@ class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List
                 Failure(value?.value, e)
             }
             if (!Thread.currentThread().isInterrupted) {
+                changePace.loadMillis = SystemClock.elapsedRealtime() - startMillis
                 postValue(resultState)
+                if (resultState.value.isNullOrEmpty() && LibSuFileServiceLauncher.isInTimeoutCooldown()) {
+                    mainHandler.postDelayed(retryForService, LibSuFileServiceLauncher.FAILURE_COOLDOWN_MILLIS)
+                }
             }
         }
     }
@@ -286,11 +321,17 @@ class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List
             }
             return
         }
-        loadValue()
+        if (isChangePending) return
+        val waitMillis = changePace.onChange(SystemClock.elapsedRealtime())
+        if (waitMillis > 0) {
+            isChangePending = true
+            mainHandler.postDelayed(loadAfterPause, waitMillis)
+            return
+        }
+        loadValue(true)
     }
 
     private var reloadAfterJobsPending = false
-    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val reloadAfterJobs: Runnable = object : Runnable {
         override fun run() {
             if (me.zhanghai.android.files.filejob.FileJobProgress.running.value.isNotEmpty()) {
@@ -311,6 +352,8 @@ class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List
 
     override fun close() {
         mainHandler.removeCallbacks(reloadAfterJobs)
+        mainHandler.removeCallbacks(loadAfterPause)
+        mainHandler.removeCallbacks(retryForService)
         observer.close()
         future?.cancel(true)
     }
@@ -318,6 +361,7 @@ class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List
     companion object {
         private const val PARALLEL_LOAD_THRESHOLD = 256
         private const val JOB_CHECK_INTERVAL_MILLIS = 500L
+        private const val SERVICE_RETRIES_MAX = 3
         private val PARALLEL_WORKER_COUNT =
             Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         // Threads end when idle (IdleThreadPools): fixed pools kept them for the whole process.

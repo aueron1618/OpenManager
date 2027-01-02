@@ -6,6 +6,7 @@
 package me.zhanghai.android.files.provider.remote
 
 import android.os.Bundle
+import android.os.IBinder
 import android.os.Parcel
 import android.os.Parcelable
 import java8.nio.channels.FileChannel
@@ -32,6 +33,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
 import java.io.Serializable
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
@@ -122,57 +124,21 @@ abstract class RemoteFileSystemProvider(
 
     @Throws(IOException::class)
     override fun copy(source: Path, target: Path, vararg options: CopyOption) {
-        var interruptible: RemoteCallback? = null
-        try {
-            runBlocking<Unit> {
-                suspendCoroutine { continuation ->
-                    val callback = RemoteCallback {
-                        val exception = it.getArgs<CallbackArgs>().exception.value
-                        if (exception != null) {
-                            continuation.resumeWithException(exception)
-                        } else {
-                            continuation.resume(Unit)
-                        }
-                    }
-                    interruptible = remoteInterface.get().call {
-                        copy(
-                            source.toParcelable(), target.toParcelable(), options.toParcelable(),
-                            callback
-                        )
-                    }
-                }
-            }
-        } catch (e: InterruptedException) {
-            interruptible?.sendResult(Bundle())
-            throw InterruptedIOException().apply { initCause(e) }
+        callAndWait { callback ->
+            copy(
+                source.toParcelable(), target.toParcelable(), options.toParcelable(),
+                callback
+            )
         }
     }
 
     @Throws(IOException::class)
     override fun move(source: Path, target: Path, vararg options: CopyOption) {
-        var interruptible: RemoteCallback? = null
-        try {
-            runBlocking<Unit> {
-                suspendCoroutine { continuation ->
-                    val callback = RemoteCallback {
-                        val exception = it.getArgs<CallbackArgs>().exception.value
-                        if (exception != null) {
-                            continuation.resumeWithException(exception)
-                        } else {
-                            continuation.resume(Unit)
-                        }
-                    }
-                    interruptible = remoteInterface.get().call {
-                        move(
-                            source.toParcelable(), target.toParcelable(), options.toParcelable(),
-                            callback
-                        )
-                    }
-                }
-            }
-        } catch (e: InterruptedException) {
-            interruptible?.sendResult(Bundle())
-            throw InterruptedIOException().apply { initCause(e) }
+        callAndWait { callback ->
+            move(
+                source.toParcelable(), target.toParcelable(), options.toParcelable(),
+                callback
+            )
         }
     }
 
@@ -243,29 +209,61 @@ abstract class RemoteFileSystemProvider(
         intervalMillis: Long,
         listener: (List<Path>) -> Unit
     ) {
+        callAndWait { callback ->
+            search(
+                directory.toParcelable(), query, intervalMillis,
+                listener.toParcelable(), callback
+            )
+        }
+    }
+
+    /**
+     * Runs [start] in the service and waits for its callback. The service may be killed meanwhile, and
+     * then nobody would ever call: the copy stayed on screen for good, with the phone kept awake.
+     */
+    @Throws(IOException::class)
+    private fun callAndWait(start: IRemoteFileSystemProvider.(RemoteCallback) -> RemoteCallback) {
+        val service = remoteInterface.get()
         var interruptible: RemoteCallback? = null
+        var deathRecipient: IBinder.DeathRecipient? = null
         try {
             runBlocking<Unit> {
                 suspendCoroutine { continuation ->
-                    val callback = RemoteCallback {
-                        val exception = it.getArgs<CallbackArgs>().exception.value
-                        if (exception != null) {
-                            continuation.resumeWithException(exception)
-                        } else {
-                            continuation.resume(Unit)
+                    val isDone = AtomicBoolean()
+                    val recipient = IBinder.DeathRecipient {
+                        if (isDone.compareAndSet(false, true)) {
+                            continuation.resumeWithException(
+                                RemoteFileSystemException("The file service was closed")
+                            )
                         }
                     }
-                    interruptible = remoteInterface.get().call {
-                        search(
-                            directory.toParcelable(), query, intervalMillis,
-                            listener.toParcelable(), callback
-                        )
+                    val callback = RemoteCallback {
+                        val exception = it.getArgs<CallbackArgs>().exception.value
+                        if (isDone.compareAndSet(false, true)) {
+                            if (exception != null) {
+                                continuation.resumeWithException(exception)
+                            } else {
+                                continuation.resume(Unit)
+                            }
+                        }
+                    }
+                    interruptible = service.call {
+                        asBinder().linkToDeath(recipient, 0)
+                        deathRecipient = recipient
+                        start(callback)
                     }
                 }
             }
         } catch (e: InterruptedException) {
             interruptible?.sendResult(Bundle())
             throw InterruptedIOException().apply { initCause(e) }
+        } finally {
+            deathRecipient?.let {
+                try {
+                    service.asBinder().unlinkToDeath(it, 0)
+                } catch (_: NoSuchElementException) {
+                }
+            }
         }
     }
 

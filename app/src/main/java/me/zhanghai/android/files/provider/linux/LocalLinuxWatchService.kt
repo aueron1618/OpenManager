@@ -294,7 +294,8 @@ internal class LocalLinuxWatchService : AbstractWatchService<LocalLinuxWatchKey>
                                     }
                                     break
                                 }
-                                val key = keys[event.wd]!!
+                                // One that was cancelled still has its last events in the queue.
+                                val key = keys[event.wd] ?: continue
                                 if (event.mask.hasBits(Constants.IN_IGNORED)) {
                                     key.setInvalid()
                                     key.signal()

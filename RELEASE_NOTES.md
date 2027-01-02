@@ -1,3 +1,69 @@
+# OpenManager v3.8.50: para PC y teléfonos antiguos
+
+### 📱 Tres APK más, solo en esta versión
+**Para casi todos los teléfonos sigue siendo el de siempre: `OpenManager-v3.8.50-release.apk`.** Estos tres son para otros aparatos, desde Android 6:
+- **`armeabi-v7a`**: teléfonos y televisores de 32 bits. El de siempre también les vale; este ocupa menos.
+- **`x86_64`**: emuladores de PC, Chromebook y tabletas Intel de 64 bits.
+- **`x86`**: emuladores y tabletas Intel de 32 bits.
+
+**Android 5 no es posible**: las bibliotecas de Google que usa la app piden Android 6.
+
+### ⚠️ Lo que no tienen los de 32 bits
+- **El vídeo AV1 solo se ve si el aparato lo reproduce por sí mismo.**
+- **Los plugins de Linux** (Alpine, Ubuntu y los que se apoyan en ellos) no se pueden instalar.
+- **La actividad de las apps con eBPF** no está.
+- **En `x86`, el firewall no bloquea las listas de direcciones IP.** Lo demás del firewall funciona.
+
+Desde la 3.8.51 se publicará solo el APK de siempre. El de `armeabi-v7a` se actualizará a ese, y los de `x86` y `x86_64` se quedan en esta versión.
+
+### 🛠️ Arreglos
+- **La terminal ya no se cierra en algunos teléfonos con Android 6.**
+
+# OpenManager v3.8.49: menos calor, más estable y ZIP dentro de otro ZIP
+
+### 🌡️ Menos calor y batería
+- **Tener abierta una carpeta mientras se descarga algo en ella gasta mucho menos.** Antes la lista entera se recargaba cada segundo. Ahora los primeros cambios se ven al momento y, si no paran, se actualiza cada 3 a 10 segundos.
+- **El círculo de carga ya no aparece cada vez que cambia la carpeta**, solo al abrirla o al actualizarla tú.
+- **La terminal en espera consume menos**, también en segundo plano.
+
+### 🛠️ Más estable
+- **Si el servicio de root o de Shizuku se cierra durante una copia, la copia termina con un aviso.** Antes se quedaba esperando para siempre.
+- **Las carpetas de root se reintentan solas** cuando el teléfono acaba de encender y root tarda en responder.
+- **La pantalla ya no se queda esperando a root o a Shizuku** mientras otra tarea los está iniciando.
+
+### 🗜️ ZIP dentro de otro ZIP
+- **Ya puedes borrar, renombrar y añadir archivos en un ZIP que está dentro de otro**, sin extraerlo antes. También en JAR y AAR.
+
+### 🖼️ Visor de fotos (#84)
+- **Muestra todas las fotos de la carpeta.** Antes se paraba en 1000.
+
+### 🛡️ Firewall
+- **Las listas HaGeZi Multi y HaGeZi Pro vuelven a descargarse.** Sus autores las cambiaron de sitio y daban error.
+
+### ⌨️ Ventanas para escribir
+- **Tocar fuera ya no las cierra**, así no se pierde lo escrito al renombrar, crear o editar. Se cierran con «Cancelar» o con Atrás.
+- **Aparecen directamente en su sitio**, encima del teclado, sin bajar desde el centro.
+
+# OpenManager v3.8.48: con root, directo al archivo original
+
+### 📂 Con root, sin copias
+- **Un archivo abierto desde otra app, como un vídeo de Telegram, se muestra en su carpeta real** al salir del reproductor, también si está en `Android/data` o `/data/data`. Antes se copiaba a «Recibidos». Hace falta root, o Shizuku para `Android/data`: sin ellos Android no deja entrar en esas carpetas y se sigue usando la copia.
+- **Las carpetas de root ya no salen vacías al abrir la app.** A veces aparecía «Sin archivos» o «Ruta no encontrada», aunque hubiera root.
+- **Los DEX de carpetas que solo root puede cambiar se guardan de verdad.** Antes decía «guardado», pero el cambio se quedaba en una copia. El archivo conserva su dueño y sus permisos.
+- **Los PDF, documentos de Word, EPUB y fuentes de carpetas de root ya se abren**, y las anotaciones de un PDF se guardan ahí.
+
+### 🛡️ DFRoot y Dead Man
+- **DFRoot protege todo lo que la app cambia con root**, también desde los editores de DEX, los traductores, las bases de datos y los APK. Antes algunas pantallas no lo comprobaban.
+- **Dead Man también vigila el gestor de archivos:** no deja borrar, mover ni renombrar carpetas enteras como `/data`, `/system` o todo el almacenamiento interno.
+- **Los scripts empaquetados con `gzexe` ya se ejecutan como root.** Antes se bloqueaban al crear o limpiar su propia carpeta temporal, a veces con «Protection unavailable».
+- **Más zonas protegidas:** IMEI, calibración y firmware (`/mnt/vendor`, `/nvdata`, `/protect_f`…) y los módulos actualizados del sistema (`/data/apex`).
+
+### 🖼️ Lista de archivos
+- **Los iconos ya no parpadean al dejar de deslizar.** Los de los APK, que ya estaban cargados, se borraban y se cargaban otra vez.
+
+### ⚙️ Ajustes
+- **El mensaje «Terminado: …» al copiar, mover o extraer se puede quitar** en Ajustes › «Avisar al terminar una tarea». Si algo falla, se avisa siempre.
+
 # OpenManager v3.8.47: elige la letra de la terminal
 
 ### 💻 Terminal (#82)
