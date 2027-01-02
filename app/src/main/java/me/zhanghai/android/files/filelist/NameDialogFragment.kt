@@ -64,6 +64,8 @@ abstract class NameDialogFragment : AppCompatDialogFragment() {
             .setNeutralButton(R.string.paste, null)
             .create()
             .apply {
+                // A touch beside the field closed it, and what was typed was lost (TG 1677).
+                setCanceledOnTouchOutside(false)
                 keyboardPosition =
                     KeyboardDialogPosition.attach(this, requireActivity(), showKeyboard = true)
                 // Override the listener here so that we have control over when to close the dialog.
