@@ -24,14 +24,15 @@ adb shell settings put global hide_error_dialogs 1
 adb install -r -g "$APK" > out/install.txt 2>&1 && pass "it is installed" || { cat out/install.txt; fail "it is not installed"; exit 1; }
 GOT=$(adb shell dumpsys package $PKG | grep -m1 primaryCpuAbi | cut -d= -f2 | tr -d '\r ')
 [ "$GOT" = "$ABI" ] && pass "it runs as $ABI" || fail "it runs as $GOT"
-adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1
+adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1; adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1
 mkdir -p z && echo hola > z/dentro.txt && (cd z && zip -q ../a.zip dentro.txt); echo "texto de prueba" > nota.txt
 adb shell mkdir -p /sdcard/om_abi; adb push a.zip /sdcard/om_abi/ >/dev/null; adb push nota.txt /sdcard/om_abi/ >/dev/null
 adb logcat -c
 timeout 120 adb shell am start -W -n $MAIN | grep -E "Status|TotalTime"; sleep 10; shot 1-start
 adb shell pidof $PKG >/dev/null 2>&1 || adb shell ps | grep -q "$PKG" && pass "it is open" || fail "it is not open"
 view ""; has "a folder is listed" nota.txt 2-folder
-view /a.zip; has "a ZIP is opened" dentro.txt 3-zip
+P=$(adb shell cat /data/local/tmp/ui.xml | grep -oE ' text="a.zip"[^>]*bounds="[^"]*"' | head -1 | grep -oE '\[[0-9]+,[0-9]+\]' | tr -d '[]' | tr '\n' ',' | awk -F, '{print int(($1+$3)/2), int(($2+$4)/2)}')
+adb shell input tap $P; sleep 5; has "a ZIP is opened" dentro.txt 3-zip
 adb shell am force-stop $PKG
 adb shell am start -W -n $PKG/$J.viewer.text.TextEditorActivity -a android.intent.action.VIEW -d file:///sdcard/om_abi/nota.txt -t text/plain >/dev/null 2>&1; sleep 6; has "the editor opens a text" nota 4-editor
 adb shell am force-stop $PKG
@@ -45,5 +46,8 @@ done
 DIR=$(adb shell dumpsys package $PKG | grep -m1 nativeLibraryDir | cut -d= -f2 | tr -d '\r'); [ -n "$DIR" ] || DIR=$(adb shell dumpsys package $PKG | grep -m1 legacyNativeLibraryDir | cut -d= -f2 | tr -d '\r')/$ABI
 adb shell "ls /data/app/*$PKG*/lib/*/ /data/app/*/*$PKG*/lib/*/" 2>/dev/null | tr -d '\r' | grep '\.so' | sort -u | tr '\n' ' '; echo
 adb logcat -d > out/log.txt
+# OpenManager shows its errors itself, and writes them here.
+adb pull /sdcard/OM2/logs out/ >/dev/null 2>&1; adb shell "ls /sdcard/Android/data/$PKG/files/logs" 2>/dev/null
+if ls out/logs/crash* >/dev/null 2>&1; then fail "an error of the app"; cat out/logs/crash* | head -80; fi
 if grep -qE "Process: $PKG|UnsatisfiedLinkError|>>> $PKG" out/log.txt; then fail "a crash"; grep -E -A14 "FATAL EXCEPTION|UnsatisfiedLinkError|>>> $PKG" out/log.txt | head -60; else pass "no crashes"; fi
 [ $FAILED = 0 ] && echo "ALL PASSED" || { echo "SOME FAILED"; exit 1; }

@@ -355,6 +355,13 @@ object TerminalExpansionManager {
         return if (linked > 0) dir else null
     }
 
+    /** Not with the + of Kotlin: on some phones with Android 6 it returned null and the terminal did not open. */
+    private fun joinEnv(vararg parts: Array<String>): Array<String> {
+        val env = ArrayList<String>()
+        for (part in parts) for (value in part) env.add(value)
+        return env.toTypedArray()
+    }
+
     private fun ensureShellInitScript(context: Context): File {
         val initFile = File(context.filesDir, "om_shell_rc.sh")
         try {
@@ -669,7 +676,7 @@ object TerminalExpansionManager {
         } else null
 
         if (asRoot && isRootAvailable()) {
-            val env = arrayOf(
+            val env = joinEnv(arrayOf(
                 "TERM=xterm-256color",
                 "COLORTERM=truecolor",
                 "LANG=en_US.UTF-8",
@@ -678,7 +685,7 @@ object TerminalExpansionManager {
                 "HISTFILE=$histFile",
                 "ENV=${initScript.absolutePath}",
                 "PATH=$EXTENDED_SYSTEM_PATH:${binDir.absolutePath}$omBoxPath"
-            ) + tracerEnv
+            ), tracerEnv)
             val args = if (shellCmd != null) {
                 arrayOf("su", "-c", shellCmd)
             } else {
@@ -722,7 +729,7 @@ object TerminalExpansionManager {
                 val bashBin = getBashExecutable(context)
                 if (bashBin != null && bashBin.exists()) {
                     val prompt = "\$([ \$? == 0 ] && echo '\\[\\e[1;32m\\]' || echo '\\[\\e[1;31m\\]')\$([ \$UID == 0 ] && echo '#' || echo '➜') \\[\\e[1;36m\\]\\w\\[\\e[m\\] "
-                    val env = arrayOf(
+                    val env = joinEnv(arrayOf(
                         "PREFIX=${termexDir.absolutePath}",
                         "LD_LIBRARY_PATH=$nativeLibDir:${libDir.absolutePath}",
                         "OM_TERMEX_NATIVE_DIR=$nativeLibDir",
@@ -736,7 +743,7 @@ object TerminalExpansionManager {
                         "HISTFILE=$histFile",
                         "ENV=${initScript.absolutePath}",
                         "PS1=$prompt"
-                    ) + tracerEnv + linuxEnv
+                    ), tracerEnv, linuxEnv)
                     val args = if (shellCmd != null) {
                         arrayOf("bash", "--norc", "-c", shellCmd)
                     } else {
@@ -757,7 +764,7 @@ object TerminalExpansionManager {
         }
 
         // Standard Android shell fallback (mksh / sh)
-        val env = arrayOf(
+        val env = joinEnv(arrayOf(
             "PATH=$EXTENDED_SYSTEM_PATH:${binDir.absolutePath}$toolsPath",
             "TERM=xterm-256color",
             "COLORTERM=truecolor",
@@ -767,7 +774,7 @@ object TerminalExpansionManager {
             "HISTFILE=$histFile",
             "ENV=${initScript.absolutePath}",
             "PS1=➜ \${PWD##*/} \$ "
-        ) + tracerEnv + linuxEnv
+        ), tracerEnv, linuxEnv)
         val args = if (shellCmd != null) {
             arrayOf("sh", "-c", shellCmd)
         } else {
