@@ -2,6 +2,7 @@
 
 ### 📂 Con root, sin copias
 - **Un archivo abierto desde otra app, como un vídeo de Telegram, se muestra en su carpeta real** al salir del reproductor, también si está en `Android/data` o `/data/data`. Antes se copiaba a «Recibidos». Hace falta root, o Shizuku para `Android/data`: sin ellos Android no deja entrar en esas carpetas y se sigue usando la copia.
+- **Las carpetas de root ya no salen vacías al abrir la app.** A veces aparecía «Sin archivos» o «Ruta no encontrada», aunque hubiera root.
 - **Los DEX de carpetas que solo root puede cambiar se guardan de verdad.** Antes decía «guardado», pero el cambio se quedaba en una copia. El archivo conserva su dueño y sus permisos.
 - **Los PDF, documentos de Word, EPUB y fuentes de carpetas de root ya se abren**, y las anotaciones de un PDF se guardan ahí.
 

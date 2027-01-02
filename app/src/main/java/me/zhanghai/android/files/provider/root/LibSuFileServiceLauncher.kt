@@ -141,6 +141,10 @@ object LibSuFileServiceLauncher {
                         return true
                     }
                 }
+            } catch (_: InterruptedException) {
+                // Nobody waits for the answer any more: that says nothing about root.
+                Thread.currentThread().interrupt()
+                return false
             } catch (_: Exception) {}
         }
         return false
@@ -158,7 +162,7 @@ object LibSuFileServiceLauncher {
             }
             // libsu won't call back when su isn't available.
             if (!isSuAvailable()) {
-                lastLaunchFailureMillis = System.currentTimeMillis()
+                if (!Thread.currentThread().isInterrupted) lastLaunchFailureMillis = System.currentTimeMillis()
                 throw RemoteFileSystemException("Root isn't available")
             }
             return try {
@@ -251,7 +255,9 @@ object LibSuFileServiceLauncher {
                     }
                 }
             } catch (e: InterruptedException) {
-                lastLaunchFailureMillis = System.currentTimeMillis()
+                // The list was loaded again meanwhile, as when the app opens in a root folder: not a
+                // failure of root. Counted as one, the new load showed the folder as empty.
+                Thread.currentThread().interrupt()
                 throw RemoteFileSystemException(e)
             }
         }
