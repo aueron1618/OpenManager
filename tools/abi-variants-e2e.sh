@@ -36,8 +36,14 @@ adb shell input tap $P; sleep 5; has "a ZIP is opened" dentro.txt 3-zip
 adb shell am force-stop $PKG
 adb shell am start -W -n $PKG/$J.viewer.text.TextEditorActivity -a android.intent.action.VIEW -d file:///sdcard/om_abi/nota.txt -t text/plain >/dev/null 2>&1; sleep 6; has "the editor opens a text" nota 4-editor
 adb shell am force-stop $PKG
-adb shell am start -W -n $PKG/$J.terminal.TerminalActivity >/dev/null 2>&1; sleep 10; adb shell input text 'echo%som$((40+2))\>/sdcard/om_abi/t.txt'; adb shell input keyevent 66; sleep 4; shot 5-terminal
-[ "$(adb shell cat /sdcard/om_abi/t.txt | tr -d '\r\n')" = om42 ] && pass "the terminal runs commands" || fail "the terminal does not run commands"
+case "$ABI $(adb shell getprop ro.product.cpu.abi | tr -d '\r')" in armeabi-v7a\ x86*)
+    # What runs ARM code there asks for the new process with CLONE_SETTLS and no address, and Linux
+    # answers EFAULT: no terminal can be opened, in any app.
+    echo "NOTE  the terminal needs a processor that is really ARM" ;;
+*)
+    adb shell am start -W -n $PKG/$J.terminal.TerminalActivity >/dev/null 2>&1; sleep 10; adb shell input text 'echo%som$((40+2))\>/sdcard/om_abi/t.txt'; adb shell input keyevent 66; sleep 4; shot 5-terminal
+    [ "$(adb shell cat /sdcard/om_abi/t.txt | tr -d '\r\n')" = om42 ] && pass "the terminal runs commands" || fail "the terminal does not run commands"
+esac
 for a in settings.SettingsActivity appmanager.firewall.FirewallActivity appmanager.running.RunningAppsActivity; do
     adb shell am force-stop $PKG; adb shell am start -W -n $PKG/$J.$a > out/$a.txt 2>&1; sleep 7; shot "6-$a"
     grep -q "Status: ok" out/$a.txt && pass "$a opens" || fail "$a: $(tr '\n' ' ' < out/$a.txt | cut -c1-200)"

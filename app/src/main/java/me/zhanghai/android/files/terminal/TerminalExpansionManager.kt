@@ -355,13 +355,6 @@ object TerminalExpansionManager {
         return if (linked > 0) dir else null
     }
 
-    /** Not with the + of Kotlin: on some phones with Android 6 it returned null and the terminal did not open. */
-    private fun joinEnv(vararg parts: Array<String>): Array<String> {
-        val env = ArrayList<String>()
-        for (part in parts) for (value in part) env.add(value)
-        return env.toTypedArray()
-    }
-
     private fun ensureShellInitScript(context: Context): File {
         val initFile = File(context.filesDir, "om_shell_rc.sh")
         try {
@@ -609,6 +602,26 @@ object TerminalExpansionManager {
         return initFile
     }
 
+    /**
+     * What every kind of session has, and then [extra]. Apart from the function that uses it, which is
+     * so long that the 64-bit Android 6 of Intel gave null for an array made there.
+     */
+    private fun shellEnv(
+        context: Context, path: String, cwd: String, histFile: String, initScript: File, extra: List<String>
+    ): Array<String> {
+        val env = ArrayList<String>()
+        env.add("PATH=$path")
+        env.add("TERM=xterm-256color")
+        env.add("COLORTERM=truecolor")
+        env.add("LANG=en_US.UTF-8")
+        env.add("HOME=$cwd")
+        env.add("TMPDIR=${context.cacheDir.absolutePath}")
+        env.add("HISTFILE=$histFile")
+        env.add("ENV=${initScript.absolutePath}")
+        env.addAll(extra)
+        return env.toTypedArray()
+    }
+
     fun prepareLaunchConfig(
         context: Context,
         forceRoot: Boolean? = null,
@@ -639,7 +652,7 @@ object TerminalExpansionManager {
         val guardExports = "export OM_GUARD_ON=${if (guardOn) 1 else 0} " +
             "OM_GUARD_DIR='${guardDir.absolutePath}' OM_GUARD_RC='$guardRc' OM_SCRIPT_POLICY=$scriptPolicy " +
             "OM_GUARD_PROTECT=${if (deadManActive || dfrootActive) 1 else 0}; "
-        val tracerEnv = arrayOf(
+        val extraEnv = arrayListOf(
             "OM_GUARD_ON=" + (if (guardOn) "1" else "0"),
             "OM_GUARD_DIR=" + guardDir.absolutePath,
             "OM_GUARD_RC=" + guardRc,
@@ -664,11 +677,9 @@ object TerminalExpansionManager {
         // the small one. Not with root: they would leave files that the app could not touch.
         val linuxBin = if (asRoot && isRootAvailable()) null else me.zhanghai.android.files.linux.OmLinux.prepareSession(context)
         val toolsPath = (linuxBin?.let { ":${it.absolutePath}" } ?: "") + omBoxPath
-        val linuxEnv = if (linuxBin == null) emptyArray() else {
-            arrayOf(
-                "OM_LINUX_DIR=" + me.zhanghai.android.files.linux.OmLinux.dir(context).absolutePath,
-                "LANGUAGE=" + me.zhanghai.android.files.linux.OmLinux.language()
-            )
+        if (linuxBin != null) {
+            extraEnv += "OM_LINUX_DIR=" + me.zhanghai.android.files.linux.OmLinux.dir(context).absolutePath
+            extraEnv += "LANGUAGE=" + me.zhanghai.android.files.linux.OmLinux.language()
         }
 
         val shellCmd = if (initialCommand != null) {
@@ -676,16 +687,9 @@ object TerminalExpansionManager {
         } else null
 
         if (asRoot && isRootAvailable()) {
-            val env = joinEnv(arrayOf(
-                "TERM=xterm-256color",
-                "COLORTERM=truecolor",
-                "LANG=en_US.UTF-8",
-                "HOME=$validCwd",
-                "TMPDIR=${context.cacheDir.absolutePath}",
-                "HISTFILE=$histFile",
-                "ENV=${initScript.absolutePath}",
-                "PATH=$EXTENDED_SYSTEM_PATH:${binDir.absolutePath}$omBoxPath"
-            ), tracerEnv)
+            val env = shellEnv(
+                context, "$EXTENDED_SYSTEM_PATH:${binDir.absolutePath}$omBoxPath", validCwd, histFile, initScript, extraEnv
+            )
             val args = if (shellCmd != null) {
                 arrayOf("su", "-c", shellCmd)
             } else {
@@ -729,21 +733,16 @@ object TerminalExpansionManager {
                 val bashBin = getBashExecutable(context)
                 if (bashBin != null && bashBin.exists()) {
                     val prompt = "\$([ \$? == 0 ] && echo '\\[\\e[1;32m\\]' || echo '\\[\\e[1;31m\\]')\$([ \$UID == 0 ] && echo '#' || echo '➜') \\[\\e[1;36m\\]\\w\\[\\e[m\\] "
-                    val env = joinEnv(arrayOf(
-                        "PREFIX=${termexDir.absolutePath}",
-                        "LD_LIBRARY_PATH=$nativeLibDir:${libDir.absolutePath}",
-                        "OM_TERMEX_NATIVE_DIR=$nativeLibDir",
-                        "PATH=$nativeLibDir:$EXTENDED_SYSTEM_PATH:${binDir.absolutePath}$toolsPath",
-                        "SHELL=${bashBin.absolutePath}",
-                        "TERM=xterm-256color",
-                        "COLORTERM=truecolor",
-                        "LANG=en_US.UTF-8",
-                        "HOME=$validCwd",
-                        "TMPDIR=${context.cacheDir.absolutePath}",
-                        "HISTFILE=$histFile",
-                        "ENV=${initScript.absolutePath}",
-                        "PS1=$prompt"
-                    ), tracerEnv, linuxEnv)
+                    val termexEnv = ArrayList(extraEnv)
+                    termexEnv += "PREFIX=${termexDir.absolutePath}"
+                    termexEnv += "LD_LIBRARY_PATH=$nativeLibDir:${libDir.absolutePath}"
+                    termexEnv += "OM_TERMEX_NATIVE_DIR=$nativeLibDir"
+                    termexEnv += "SHELL=${bashBin.absolutePath}"
+                    termexEnv += "PS1=$prompt"
+                    val env = shellEnv(
+                        context, "$nativeLibDir:$EXTENDED_SYSTEM_PATH:${binDir.absolutePath}$toolsPath",
+                        validCwd, histFile, initScript, termexEnv
+                    )
                     val args = if (shellCmd != null) {
                         arrayOf("bash", "--norc", "-c", shellCmd)
                     } else {
@@ -764,17 +763,10 @@ object TerminalExpansionManager {
         }
 
         // Standard Android shell fallback (mksh / sh)
-        val env = joinEnv(arrayOf(
-            "PATH=$EXTENDED_SYSTEM_PATH:${binDir.absolutePath}$toolsPath",
-            "TERM=xterm-256color",
-            "COLORTERM=truecolor",
-            "LANG=en_US.UTF-8",
-            "HOME=$validCwd",
-            "TMPDIR=${context.cacheDir.absolutePath}",
-            "HISTFILE=$histFile",
-            "ENV=${initScript.absolutePath}",
-            "PS1=➜ \${PWD##*/} \$ "
-        ), tracerEnv, linuxEnv)
+        extraEnv += "PS1=➜ \${PWD##*/} \$ "
+        val env = shellEnv(
+            context, "$EXTENDED_SYSTEM_PATH:${binDir.absolutePath}$toolsPath", validCwd, histFile, initScript, extraEnv
+        )
         val args = if (shellCmd != null) {
             arrayOf("sh", "-c", shellCmd)
         } else {
