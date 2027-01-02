@@ -30,11 +30,11 @@ object BlocklistManager {
 
     val CATALOG: List<Blocklist> = listOf(
         Blocklist(
-            "hagezi_multi", "HaGeZi Multi", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/multi.txt",
+            "hagezi_multi", "HaGeZi Multi", "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/multi.txt",
             BlocklistCategory.ADS_TRACKERS, BlocklistKind.DOMAIN
         ),
         Blocklist(
-            "hagezi_pro", "HaGeZi Pro", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/pro.txt",
+            "hagezi_pro", "HaGeZi Pro", "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt",
             BlocklistCategory.ADS_TRACKERS, BlocklistKind.DOMAIN
         ),
         Blocklist(

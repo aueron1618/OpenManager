@@ -16,6 +16,9 @@
 ### 🖼️ Visor de fotos (#84)
 - **Muestra todas las fotos de la carpeta.** Antes se paraba en 1000.
 
+### 🛡️ Firewall
+- **Las listas HaGeZi Multi y HaGeZi Pro vuelven a descargarse.** Sus autores las cambiaron de sitio y daban error.
+
 ### ⌨️ Ventanas para escribir
 - **Tocar fuera ya no las cierra**, así no se pierde lo escrito al renombrar, crear o editar. Se cierran con «Cancelar» o con Atrás.
 - **Aparecen directamente en su sitio**, encima del teclado, sin bajar desde el centro.
