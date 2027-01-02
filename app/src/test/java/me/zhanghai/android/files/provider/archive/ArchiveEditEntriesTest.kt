@@ -5,6 +5,7 @@
 
 package me.zhanghai.android.files.provider.archive
 
+import java8.nio.file.Path
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
+import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
@@ -105,12 +107,25 @@ class ArchiveEditEntriesTest {
         assertEquals(files, dir.list()!!.toSet())
     }
 
+    /** A path with only what is used here: the file systems of Android are not in these tests. */
+    private fun path(name: String): Path = Proxy.newProxyInstance(
+        Path::class.java.classLoader, arrayOf(Path::class.java)
+    ) { proxy, method, args ->
+        when (method.name) {
+            "toString" -> name
+            "hashCode" -> name.hashCode()
+            "equals" -> proxy === args[0] || args[0]?.toString() == name
+            "startsWith" -> name == args[0].toString() || name.startsWith("${args[0]}/")
+            else -> throw UnsupportedOperationException(method.name)
+        }
+    } as Path
+
     @Test
     fun anArchiveThatWouldGoIntoItself() {
-        val zip = java8.nio.file.Paths.get(dir.path, "2.zip")
+        val zip = path("/a/2.zip")
         assertTrue(ArchiveWriteBack.isInsideAny(zip, listOf(zip)))
-        assertTrue(ArchiveWriteBack.isInsideAny(zip, listOf(zip.parent)))
-        assertFalse(ArchiveWriteBack.isInsideAny(zip, listOf(zip.resolveSibling("2"), zip.resolveSibling("1.zip"))))
+        assertTrue(ArchiveWriteBack.isInsideAny(zip, listOf(path("/b"), path("/a"))))
+        assertFalse(ArchiveWriteBack.isInsideAny(zip, listOf(path("/a/2"), path("/a/1.zip"))))
     }
 
     @Test
