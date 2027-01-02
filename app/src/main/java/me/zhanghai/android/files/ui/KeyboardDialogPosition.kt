@@ -7,8 +7,10 @@ package me.zhanghai.android.files.ui
 
 import android.app.Activity
 import android.app.Dialog
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewTreeObserver
@@ -53,16 +55,42 @@ class KeyboardDialogPosition private constructor(
      */
     private var isWaitingForKeyboard = false
 
-    private val appearRunnable = Runnable {
-        decorView.animate().alpha(1f).setDuration(APPEAR_DURATION_MILLIS).start()
-    }
+    private var waitStartMillis = 0L
+    private var waitMaxMillis = KEYBOARD_WAIT_MILLIS
+    private var floatingMillis = 0L
+    private var bottomTop = 0
+    private var lastTop = 0
+    private var lastMoveMillis = 0L
 
-    private val stopWaitingRunnable = Runnable {
-        if (isWaitingForKeyboard) {
-            // There is no keyboard, or it is a floating one.
-            isWaitingForKeyboard = false
-            update()
-            decorView.postDelayed(appearRunnable, SETTLE_DELAY_MILLIS)
+    /** Looks at the window until it is where it will stay, and lets it be seen then. */
+    private val appearRunnable: Runnable = object : Runnable {
+        override fun run() {
+            val now = SystemClock.uptimeMillis()
+            val top = IntArray(2).also { decorView.getLocationOnScreen(it) }[1]
+            if (top != lastTop) {
+                lastTop = top
+                lastMoveMillis = now
+            }
+            if (isWaitingForKeyboard) {
+                if (waitStartMillis == 0L) waitStartMillis = now
+                // It waits at the bottom of the screen, and only the keyboard takes it up from there.
+                bottomTop = maxOf(bottomTop, top)
+                // At first the height of any keyboard may not be known.
+                if (!isKeyboardFloating()) floatingMillis = now
+                val isFloating = now - floatingMillis >= NO_KEYBOARD_WAIT_MILLIS
+                val hasKeyboard = isKeyboardShown() || bottomTop - top >= minKeyboardHeight / 2
+                if (hasKeyboard || isFloating || now - waitStartMillis >= waitMaxMillis) {
+                    isWaitingForKeyboard = false
+                    waitStartMillis = now
+                    lastMoveMillis = now
+                    update()
+                }
+                decorView.postDelayed(this, LOOK_INTERVAL_MILLIS)
+            } else if (now - lastMoveMillis < SETTLE_MILLIS && now - waitStartMillis < SETTLE_MAX_MILLIS) {
+                decorView.postDelayed(this, LOOK_INTERVAL_MILLIS)
+            } else {
+                decorView.animate().alpha(1f).setDuration(APPEAR_DURATION_MILLIS).start()
+            }
         }
     }
 
@@ -73,11 +101,6 @@ class KeyboardDialogPosition private constructor(
     /** Whether the dialog has been moved. */
     private fun update(): Boolean {
         isAboveKeyboard = isKeyboardShown()
-        if (isAboveKeyboard && isWaitingForKeyboard) {
-            isWaitingForKeyboard = false
-            decorView.removeCallbacks(stopWaitingRunnable)
-            decorView.postDelayed(appearRunnable, SETTLE_DELAY_MILLIS)
-        }
         val gravity = if (isAboveKeyboard || isWaitingForKeyboard) {
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         } else {
@@ -89,6 +112,7 @@ class KeyboardDialogPosition private constructor(
         }
         window.setGravity(gravity)
         isLocationStale = true
+        lastMoveMillis = SystemClock.uptimeMillis()
         updateAgainLater()
         return true
     }
@@ -136,6 +160,17 @@ class KeyboardDialogPosition private constructor(
         return bottom - visibleFrame.bottom >= minKeyboardHeight
     }
 
+    /** It is on the screen and leaves it free, so the dialog does not have to wait. */
+    private fun isKeyboardFloating(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return false
+        }
+        val ime = WindowInsetsCompat.Type.ime()
+        val behind = ViewCompat.getRootWindowInsets(activityDecorView)
+        return behind != null && behind.isVisible(ime) &&
+            behind.getInsets(ime).bottom < minKeyboardHeight
+    }
+
     private fun start(showKeyboard: Boolean) {
         val window = dialog.window!!
         val state = if (showKeyboard) {
@@ -149,14 +184,20 @@ class KeyboardDialogPosition private constructor(
             isWaitingForKeyboard = true
             window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
             decorView.alpha = 0f
-            // It counts from when the window is there.
-            decorView.postDelayed(stopWaitingRunnable, KEYBOARD_WAIT_MILLIS)
+            val configuration = decorView.resources.configuration
+            if (configuration.keyboard != Configuration.KEYBOARD_NOKEYS &&
+                configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO) {
+                waitMaxMillis = HARDWARE_KEYBOARD_WAIT_MILLIS
+            }
+            // It runs once the window is there.
+            decorView.post(appearRunnable)
         }
         ViewCompat.setOnApplyWindowInsetsListener(decorView) { view, insets ->
             // Not for the same ones again, which asking for the location may bring.
             if (insets != lastInsets) {
                 lastInsets = insets
                 isLocationStale = true
+                lastMoveMillis = SystemClock.uptimeMillis()
             }
             update()
             // The window behind may hear of the keyboard a little later.
@@ -199,10 +240,16 @@ class KeyboardDialogPosition private constructor(
                     }
                     decorView.viewTreeObserver.removeOnWindowFocusChangeListener(this)
                     decorView.postDelayed({
-                        val view = dialog.currentFocus
-                        if (dialog.isShowing && view != null && view.onCheckIsTextEditor()) {
-                            view.context.getSystemService(InputMethodManager::class.java)
-                                ?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+                        if (!dialog.isShowing) {
+                            return@postDelayed
+                        }
+                        val view = dialog.currentFocus?.takeIf { it.onCheckIsTextEditor() }
+                        val isComing = view?.context?.getSystemService(InputMethodManager::class.java)
+                            ?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT) == true
+                        if (!isComing && isWaitingForKeyboard && waitStartMillis != 0L) {
+                            // Unless the one that the window asked for is on its way.
+                            waitMaxMillis = SystemClock.uptimeMillis() - waitStartMillis +
+                                NO_KEYBOARD_WAIT_MILLIS
                         }
                     }, SHOW_KEYBOARD_DELAY_MILLIS)
                 }
@@ -218,9 +265,13 @@ class KeyboardDialogPosition private constructor(
         private const val VERTICAL_INSET_DP = 8
 
         /** How long the keyboard may take to come up before the dialog appears without it. */
-        private const val KEYBOARD_WAIT_MILLIS = 600L
-        /** For the window to be in its new place. */
-        private const val SETTLE_DELAY_MILLIS = 50L
+        private const val KEYBOARD_WAIT_MILLIS = 2000L
+        private const val HARDWARE_KEYBOARD_WAIT_MILLIS = 600L
+        private const val NO_KEYBOARD_WAIT_MILLIS = 300L
+        private const val LOOK_INTERVAL_MILLIS = 30L
+        /** How long the dialog has to be still before it can be seen. */
+        private const val SETTLE_MILLIS = 90L
+        private const val SETTLE_MAX_MILLIS = 600L
         private const val APPEAR_DURATION_MILLIS = 120L
 
         /** Of WindowManager.LayoutParams, which has a method for it since Android 14. */
