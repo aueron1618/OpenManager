@@ -6,10 +6,11 @@
 package me.zhanghai.android.files.provider.archive.archiver
 
 import android.system.OsConstants
-import android.util.Log
 import android.util.LruCache
 import java8.nio.channels.SeekableByteChannel
+import me.zhanghai.android.files.provider.archive.isFinalArchiveError
 import me.zhanghai.android.files.provider.common.DelegateInputStream
+import me.zhanghai.android.libarchive.Archive
 import me.zhanghai.android.libarchive.ArchiveException
 import java.io.IOException
 import java.io.InputStream
@@ -19,6 +20,11 @@ import java.nio.channels.NonWritableChannelException
 
 /** A RAR that is read through libarchive, decrypted by [RarDecryptor] when it has a password. */
 class RarAccess private constructor(private val plan: RarDecryptor.Plan?, private val hasPassword: Boolean) {
+    /** Retrying the original encrypted bytes cannot recover a failed translation. */
+    internal class HeaderException(cause: Exception) : ArchiveException(
+        Archive.ERRNO_FAILED, cause.message ?: "RAR: cannot read header", cause
+    )
+
     /** The file decrypted at [index] among the entries, or null. */
     internal fun fileAt(index: Int): RarDecryptor.DecryptedFile? = plan?.files?.getOrNull(index)
 
@@ -105,13 +111,11 @@ class RarAccess private constructor(private val plan: RarDecryptor.Plan?, privat
     }
 
     companion object {
-        private const val TAG = "OMArchive"
-
         // See also ArchiveException.toFileSystemOrInterruptedIOException().
         private const val ARCHIVE_ERRNO_MISC = -1
 
         /** The password takes time on purpose, and the headers are read again for each file. */
-        private val plans = LruCache<String, RarDecryptor.Plan>(4)
+        private val plans by lazy { LruCache<String, RarDecryptor.Plan>(4) }
 
         private fun passwordException(isWrong: Boolean) = ArchiveException(
             ARCHIVE_ERRNO_MISC, if (isWrong) "Incorrect passphrase" else "Passphrase required for this entry"
@@ -157,12 +161,9 @@ class RarAccess private constructor(private val plan: RarDecryptor.Plan?, privat
                 RarDecryptor.plan(input, places, passwords)?.also { plan -> planKey?.let { plans.put(it, plan) } }
             } catch (e: RarDecryptor.PasswordException) {
                 throw passwordException(e.isWrong)
-            } catch (e: InterruptedIOException) {
-                throw e
             } catch (e: Exception) {
-                // Damaged, or something else: as it is, libarchive will say what is wrong.
-                Log.w(TAG, "RAR with a password not read", e)
-                null
+                if (e.isFinalArchiveError) throw e
+                throw HeaderException(e)
             }
         }
     }

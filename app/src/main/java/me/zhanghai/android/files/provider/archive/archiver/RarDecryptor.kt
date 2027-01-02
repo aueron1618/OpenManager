@@ -229,7 +229,16 @@ internal object RarDecryptor {
             if (index < 0) index = -index - 2
             // Those with nothing in them start where the next one does.
             while (plan.segments[index].size == 0L) ++index
-            return plan.segments[index].read(this, position - plan.starts[index], buffer, offset, length)
+            val segment = plan.segments[index]
+            var count = segment.read(this, position - plan.starts[index], buffer, offset, length)
+            if (segment is Data) return count
+            // libarchive 3.8.8 looks past a short RAR5 main or padding block while parsing it.
+            // Keep the following header in the same read, without pulling in file data when listing.
+            while (count < length && position + count == plan.starts[index + 1]) {
+                val header = plan.segments.getOrNull(++index) as? Bytes ?: break
+                count += header.read(this, 0, buffer, offset + count, length - count)
+            }
+            return count
         }
 
         /** What is decrypted of [data] from [start]. */

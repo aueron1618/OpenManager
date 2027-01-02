@@ -8,6 +8,7 @@ package me.zhanghai.android.files.provider.archive
 import android.system.OsConstants
 import java8.nio.file.FileSystemException
 import java8.nio.file.Path
+import me.zhanghai.android.files.provider.archive.archiver.RarAccess
 import me.zhanghai.android.files.provider.common.DelegateInputStream
 import me.zhanghai.android.libarchive.ArchiveException
 import java.io.IOException
@@ -41,7 +42,8 @@ fun ArchiveException.toFileSystemOrInterruptedIOException(file: Path): IOExcepti
 internal val Throwable.isFinalArchiveError: Boolean
     get() = when (this) {
         is InterruptedIOException, is ClosedByInterruptException, is CancellationException,
-        is ArchiveSecurityException, is SecurityException, is ArchivePasswordRequiredException -> true
+        is ArchiveSecurityException, is SecurityException, is ArchivePasswordRequiredException,
+        is RarAccess.HeaderException -> true
         is ArchiveException -> code == OsConstants.EINTR ||
             message.orEmpty().contains("passphrase", ignoreCase = true) ||
             message.orEmpty().contains("password", ignoreCase = true) || cause?.isFinalArchiveError == true
