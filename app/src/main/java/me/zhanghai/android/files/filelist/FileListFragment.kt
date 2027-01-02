@@ -176,6 +176,7 @@ import me.zhanghai.android.files.util.createSendStreamIntent
 import me.zhanghai.android.files.util.createViewIntent
 import me.zhanghai.android.files.util.extraPath
 import me.zhanghai.android.files.util.extraPathList
+import me.zhanghai.android.files.util.longPathList
 import me.zhanghai.android.files.util.fadeToVisibilityUnsafe
 import me.zhanghai.android.files.util.fadeInUnsafe
 import me.zhanghai.android.files.util.getDimensionDp
@@ -278,7 +279,7 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         if (result.resultCode != Activity.RESULT_OK || !isAdded) {
             return
         }
-        val selectedPaths = result.data?.extraPathList.orEmpty().toHashSet()
+        val selectedPaths = result.data?.let { it.longPathList ?: it.extraPathList }.orEmpty().toHashSet()
         if (selectedPaths.isEmpty()) {
             return
         }
@@ -4095,12 +4096,11 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         }
         // We need the ordered list from our adapter instead of the list from FileListLiveData.
         val files = List(adapter.itemCount) { adapter.getItem(it) }
-        // HACK: Don't send too many paths to avoid TransactionTooLargeException.
-        val (window, position) = MediaGallery.pages(
-            files, path, IMAGE_VIEWER_ACTIVITY_PATH_LIST_SIZE_MAX, withVideos = !path.isArchivePath,
+        val (pages, position) = MediaGallery.pages(
+            files, path, Int.MAX_VALUE, withVideos = !path.isArchivePath,
             keyOf = { it.path }, kindOf = { MediaGallery.kindOf(it.name, it.mimeType) }
         )
-        ImageViewerActivity.putExtras(intent, window, position)
+        ImageViewerActivity.putExtras(intent, pages, position)
     }
 
     override fun cutFile(file: FileItem) {
@@ -4609,6 +4609,11 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         val fromArchive = sources.all { isEditableArchivePath(it) }
         val intoArchive = isEditableArchivePath(target)
         if (!fromArchive && !intoArchive) return false
+        if (me.zhanghai.android.files.provider.archive.ArchiveWriteBack.isInsideAny(target, sources)) {
+            // The archive would be deleted after going into itself.
+            showToast(R.string.om_err_move_into_archive)
+            return true
+        }
         if (fromArchive && intoArchive) {
             val targetArchive = target.archiveFile
             if (sources.all { it.archiveFile == targetArchive }) {
@@ -5226,7 +5231,6 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         private const val CENTER_PROGRESS_DELAY_MS = 500L
         /** A folder left sooner than this was only on the way to another one. */
         private const val RECENT_VISIT_DELAY_MS = 1000L
-        private const val IMAGE_VIEWER_ACTIVITY_PATH_LIST_SIZE_MAX = 1000
     }
 
     private class RequestAllFilesAccessContract : ActivityResultContract<Unit, Boolean>() {

@@ -12,8 +12,12 @@ import androidx.fragment.app.commit
 import java8.nio.file.Path
 import me.zhanghai.android.files.BuildConfig
 import me.zhanghai.android.files.app.AppActivity
+import me.zhanghai.android.files.util.LongPathLists
 import me.zhanghai.android.files.util.extraPathList
+import me.zhanghai.android.files.util.longPathList
 import me.zhanghai.android.files.util.putArgs
+import me.zhanghai.android.files.util.putLongPathList
+import me.zhanghai.android.files.viewer.video.VideoPlaylist
 
 class ImageViewerActivity : AppActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,7 +46,11 @@ class ImageViewerActivity : AppActivity() {
                     )
                 }
             }
-            val position = intent.getIntExtra(EXTRA_POSITION, 0)
+            val position = if (intent.longPathList != null) {
+                intent.getIntExtra(EXTRA_LONG_LIST_POSITION, 0)
+            } else {
+                intent.getIntExtra(EXTRA_POSITION, 0)
+            }
             val fragment = ImageViewerFragment()
                 .putArgs(ImageViewerFragment.Args(position))
             supportFragmentManager.commit { add(android.R.id.content, fragment) }
@@ -64,11 +72,23 @@ class ImageViewerActivity : AppActivity() {
 
     companion object {
         private val EXTRA_POSITION = "${ImageViewerActivity::class.java.name}.extra.POSITION"
+        private val EXTRA_LONG_LIST_POSITION =
+            "${ImageViewerActivity::class.java.name}.extra.LONG_LIST_POSITION"
 
         fun putExtras(intent: Intent, paths: List<Path>, position: Int) {
             // All extra put here must be framework classes, or we may crash the resolver activity.
-            intent.extraPathList = paths
-            intent.putExtra(EXTRA_POSITION, position)
+            if (paths.size <= LongPathLists.INTENT_SIZE_MAX || position !in paths.indices) {
+                intent.extraPathList = paths
+                intent.putExtra(EXTRA_POSITION, position)
+                return
+            }
+            intent.putLongPathList(paths)
+            intent.putExtra(EXTRA_LONG_LIST_POSITION, position)
+            // What is around the opened one, for when the whole list is not in memory any more.
+            val (window, windowPosition) =
+                VideoPlaylist.window(paths, paths[position], LongPathLists.INTENT_SIZE_MAX)
+            intent.extraPathList = window
+            intent.putExtra(EXTRA_POSITION, windowPosition)
         }
     }
 }

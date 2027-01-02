@@ -1072,11 +1072,11 @@ class DexEditorActivity : AppActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             val outcome = runCatching {
                 var apkResult: ArchiveWriteBack.AddResult? = null
-                val archiveGroups = LinkedHashMap<File, MutableList<LoadedDex>>()
+                val archiveGroups = LinkedHashMap<Path, MutableList<LoadedDex>>()
                 val otherEntries = mutableListOf<LoadedDex>()
                 for (entry in toWrite) {
                     if (ArchiveWriteBack.isSupported(entry.originalPath)) {
-                        val archive = entry.originalPath.archiveFile.toFile()
+                        val archive = entry.originalPath.archiveFile
                         archiveGroups.getOrPut(archive) { mutableListOf() }.add(entry)
                     } else {
                         otherEntries += entry

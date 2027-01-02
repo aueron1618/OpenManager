@@ -673,7 +673,7 @@ class DexTranslationActivity : AppActivity() {
         try {
             var apk: ArchiveWriteBack.AddResult? = null
             val (inArchives, loose) = changes.partition { ArchiveWriteBack.isSupported(it.dex.path) }
-            for (group in inArchives.groupBy { it.dex.path.archiveFile.toFile() }.values) {
+            for (group in inArchives.groupBy { it.dex.path.archiveFile }.values) {
                 val written = ArchiveWriteBack.writeFiles(this, group.map { it.dex.path to it.file })
                 if (written.isApk) apk = written
                 for (change in group) change.dex.applied = change.texts
