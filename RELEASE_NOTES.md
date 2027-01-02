@@ -12,6 +12,9 @@
 - **Los scripts empaquetados con `gzexe` ya se ejecutan como root.** Antes se bloqueaban al limpiar su propia carpeta temporal, con «Protection unavailable».
 - **Más zonas protegidas:** IMEI, calibración y firmware (`/mnt/vendor`, `/nvdata`, `/protect_f`…) y los módulos actualizados del sistema (`/data/apex`).
 
+### ⚙️ Ajustes
+- **El mensaje «Terminado: …» al copiar, mover o extraer se puede quitar** en Ajustes › «Avisar al terminar una tarea». Si algo falla, se avisa siempre.
+
 # OpenManager v3.8.47: elige la letra de la terminal
 
 ### 💻 Terminal (#82)
