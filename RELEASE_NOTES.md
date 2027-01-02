@@ -1,3 +1,25 @@
+# OpenManager v3.8.49: menos calor, más estable y ZIP dentro de otro ZIP
+
+### 🌡️ Menos calor y batería
+- **Tener abierta una carpeta mientras se descarga algo en ella gasta mucho menos.** Antes la lista entera se recargaba cada segundo. Ahora los primeros cambios se ven al momento y, si no paran, se actualiza cada 3 a 10 segundos.
+- **El círculo de carga ya no aparece cada vez que cambia la carpeta**, solo al abrirla o al actualizarla tú.
+- **La terminal en espera consume menos**, también en segundo plano.
+
+### 🛠️ Más estable
+- **Si el servicio de root o de Shizuku se cierra durante una copia, la copia termina con un aviso.** Antes se quedaba esperando para siempre.
+- **Las carpetas de root se reintentan solas** cuando el teléfono acaba de encender y root tarda en responder.
+- **La pantalla ya no se queda esperando a root o a Shizuku** mientras otra tarea los está iniciando.
+
+### 🗜️ ZIP dentro de otro ZIP
+- **Ya puedes borrar, renombrar y añadir archivos en un ZIP que está dentro de otro**, sin extraerlo antes. También en JAR y AAR.
+
+### 🖼️ Visor de fotos (#84)
+- **Muestra todas las fotos de la carpeta.** Antes se paraba en 1000.
+
+### ⌨️ Ventanas para escribir
+- **Tocar fuera ya no las cierra**, así no se pierde lo escrito al renombrar, crear o editar. Se cierran con «Cancelar» o con Atrás.
+- **Aparecen directamente en su sitio**, encima del teclado, sin bajar desde el centro.
+
 # OpenManager v3.8.48: con root, directo al archivo original
 
 ### 📂 Con root, sin copias
