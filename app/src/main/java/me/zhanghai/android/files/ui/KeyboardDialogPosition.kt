@@ -105,7 +105,10 @@ class KeyboardDialogPosition private constructor(
     /** Whether the dialog has been moved. */
     private fun update(): Boolean {
         isAboveKeyboard = isKeyboardShown()
-        val gravity = if (isAboveKeyboard || isWaitingForKeyboard) {
+        // Until Android 10 nobody tells when the keyboard leaves, and the dialog would stay at the
+        // bottom. In the middle, the system itself keeps it in the room above the keyboard.
+        val isAtBottom = isAboveKeyboard && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val gravity = if (isAtBottom || isWaitingForKeyboard) {
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         } else {
             Gravity.CENTER
