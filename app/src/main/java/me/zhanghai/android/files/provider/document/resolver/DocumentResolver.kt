@@ -612,8 +612,9 @@ object DocumentResolver {
                 suspendCancellableCoroutine<Unit> { continuation ->
                     val observer = object : ContentObserver(null) {
                         override fun onChange(selfChange: Boolean) {
-                            unregisterContentObserver(this)
-                            continuation.resume(Unit)
+                            // Two changes in a row: the first one has already ended this.
+                            runCatching { unregisterContentObserver(this) }
+                            if (continuation.isActive) continuation.resume(Unit)
                         }
                     }
                     registerContentObserver(observer)
