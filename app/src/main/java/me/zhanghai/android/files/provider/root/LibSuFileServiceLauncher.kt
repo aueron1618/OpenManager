@@ -84,10 +84,18 @@ object LibSuFileServiceLauncher {
 
     /**
      * su has said yes by then, and only the process has to start. On a slow phone that takes more than
-     * three seconds: giving up just before showed the folder as empty. The screen never waits so long.
+     * three seconds: giving up just before showed the folder as empty. Right after the phone starts it
+     * can take more than eight, so the first time waits longer. The screen never waits so long.
      */
     private val launchTimeoutMillis: Long
-        get() = if (Looper.myLooper() == Looper.getMainLooper()) 3000L else 8000L
+        get() = when {
+            Looper.myLooper() == Looper.getMainLooper() -> 3000L
+            hasTimedOut -> 8000L
+            else -> 20_000L
+        }
+
+    @Volatile
+    private var hasTimedOut = false
 
     fun isSuAvailable(): Boolean {
         initBuilder()
@@ -220,9 +228,12 @@ object LibSuFileServiceLauncher {
                                         service: IBinder
                                     ) {
                                         lastLaunchFailureMillis = 0L
-                                        val serviceInterface =
-                                            IRemoteFileService.Stub.asInterface(service)
-                                        continuation.resume(serviceInterface)
+                                        // Resuming twice would close the app.
+                                        if (continuation.isActive) {
+                                            continuation.resume(
+                                                IRemoteFileService.Stub.asInterface(service)
+                                            )
+                                        }
                                     }
 
                                     override fun onServiceDisconnected(name: ComponentName) {
@@ -265,6 +276,7 @@ object LibSuFileServiceLauncher {
                             }
                         }
                     } catch (e: TimeoutCancellationException) {
+                        if (Looper.myLooper() != Looper.getMainLooper()) hasTimedOut = true
                         onLaunchFailure("the service did not start in time")
                         throw RemoteFileSystemException(e)
                     }

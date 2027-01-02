@@ -43,17 +43,23 @@ class RemoteInterface<T : IInterface>(
 
     private fun binderDied() {
         synchronized(lock) {
-            value!!.asBinder().unlinkToDeath(deathRecipient, 0)
+            value?.let { unlink(it) }
             value = null
         }
     }
 
     protected fun finalize() {
-        if (value != null) {
-            // We have to do this or JavaBinder will complain about BinderProxy being destroyed
-            // without unlinkToDeath() being called first.
-            value!!.asBinder().unlinkToDeath(deathRecipient, 0)
-            value = null
+        // We have to do this or JavaBinder will complain about BinderProxy being destroyed
+        // without unlinkToDeath() being called first.
+        value?.let { unlink(it) }
+        value = null
+    }
+
+    private fun unlink(value: T) {
+        try {
+            value.asBinder().unlinkToDeath(deathRecipient, 0)
+        } catch (_: NoSuchElementException) {
+            // It died before it was linked: nothing catches this here, and the app would close.
         }
     }
 
