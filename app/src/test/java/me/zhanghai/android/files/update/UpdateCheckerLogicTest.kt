@@ -382,4 +382,30 @@ class UpdateCheckerLogicTest {
         assertTrue(UpdateChecker.isAutoCheckDue(now + hour, now, UpdateChecker.autoCheckIntervalMs(168)))
         assertTrue(UpdateChecker.AUTO_CHECK_INTERVAL_HOURS.contentEquals(intArrayOf(0, 24, 48, 72, 168)))
     }
+
+    private fun releaseWith(vararg names: String) = UpdateChecker.parseReleaseJson(
+        """{"tag_name":"v3.8.50","name":"x","body":"","html_url":"h","assets":[""" +
+            names.joinToString(",") { """{"name":"$it","size":5,"browser_download_url":"https://h/$it"}""" } + "]}",
+        isDebug = false
+    )!!
+
+    @Test
+    fun theAppForPhonesNeverTakesTheApkOfAnotherProcessor() {
+        val release = releaseWith(
+            "OpenManager-v3.8.50-armeabi-v7a.apk", "OpenManager-v3.8.50-debug.apk",
+            "OpenManager-v3.8.50-release.apk", "OpenManager-v3.8.50-x86.apk", "OpenManager-v3.8.50-x86_64.apk"
+        )
+        assertEquals("OpenManager-v3.8.50-release.apk", release.targetAsset.name)
+        for (abi in listOf("armeabi-v7a", "x86", "x86_64")) {
+            assertEquals("OpenManager-v3.8.50-$abi.apk", UpdateChecker.forAbi(release, abi) { false }!!.targetAsset.name)
+        }
+    }
+
+    @Test
+    fun anApkForPcIsNotOfferedTheOneForPhones() {
+        val release = releaseWith("OpenManager-v3.8.50-debug.apk", "OpenManager-v3.8.50-release.apk")
+        assertNull(UpdateChecker.forAbi(release, "x86_64") { true })
+        assertNull(UpdateChecker.forAbi(release, "x86") { true })
+        assertEquals("OpenManager-v3.8.50-release.apk", UpdateChecker.forAbi(release, "armeabi-v7a") { true }!!.targetAsset.name)
+    }
 }

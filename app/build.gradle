@@ -8,6 +8,9 @@ apply plugin: 'kotlin-parcelize'
 
 apply from: '../signing.gradle'
 
+// -PomAbi=x86_64 (or x86, armeabi-v7a): an APK of its own for that kind of processor. Without it, the
+// APK for phones, which does not change.
+def omAbi = (project.findProperty('omAbi') ?: '').toString()
 
 android {
     namespace 'me.zhanghai.android.files'
@@ -25,6 +28,7 @@ android {
         versionCode project.hasProperty('omVersionCode') ? project.property('omVersionCode').toInteger() : 288
         versionName project.hasProperty('omVersionName') ? project.property('omVersionName').toString() : '3.8.49'
         resValue 'string', 'app_version', versionName + ' (' + versionCode + ')'
+        buildConfigField 'String', 'OM_ABI', "\"${omAbi}\""
         buildConfigField 'String', 'FILE_PROVIDIER_AUTHORITY', 'APPLICATION_ID + ".file_provider"'
         resValue 'string', 'app_provider_authority', applicationId + '.app_provider'
         resValue 'string', 'file_provider_authority', applicationId + '.file_provider'
@@ -78,7 +82,9 @@ android {
             // emulator.
             ndk {
                 // -PomAllAbis: x86_64 too, for the Baseline Profile run on the CI emulator.
-                if (project.hasProperty('omAllAbis')) {
+                if (omAbi) {
+                    abiFilters omAbi
+                } else if (project.hasProperty('omAllAbis')) {
                     abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86_64'
                 } else {
                     abiFilters 'armeabi-v7a', 'arm64-v8a'
