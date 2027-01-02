@@ -28,7 +28,8 @@ internal class Button(val icon: MusicIcon?, val label: String, val onClick: () -
 
 /** What the list shows. [look] is all that is seen of it: with the same one, nothing is drawn again. */
 internal sealed class Row(val look: Any) {
-    class Title(val text: String, val button: Button?) : Row(listOf(text, button?.label))
+    /** [start] is an arrow before the text. */
+    class Title(val text: String, val button: Button?, val start: Button? = null) : Row(listOf(text, button?.label, start?.label))
     class Header(val text: String, val button: Button?) : Row(listOf(text, button?.label))
     class Top(val title: String, val subtitle: String, val coverUrl: String?) : Row(listOf(title, subtitle, coverUrl))
     class Buttons(val buttons: List<Button>) : Row(buttons.map { it.label })
@@ -141,7 +142,9 @@ internal class MusicAdapter(private val views: MusicViews, private val listener:
 
     override fun onCreateViewHolder(parent: ViewGroup, type: Int): Holder {
         val view = when (type) {
-            0 -> heading(22f, views.palette.textPrimary, 14)
+            0 -> heading(22f, views.palette.textPrimary, 14).apply {
+                addView(views.iconButton(MusicIcon.OUT, "") {}, 0, LinearLayout.LayoutParams(views.dp(40), views.dp(40)))
+            }
             1 -> heading(16f, views.palette.accentColor, 18)
             2 -> top()
             3 -> entry(56, 48)
@@ -210,7 +213,10 @@ internal class MusicAdapter(private val views: MusicViews, private val listener:
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val view = holder.itemView as ViewGroup
         when (val row = rows[position]) {
-            is Row.Title -> heading(holder, row.text, row.button) { (it as? Row.Title)?.button }
+            is Row.Title -> {
+                heading(holder, row.text, row.button) { (it as? Row.Title)?.button }
+                start(holder, view, row.start)
+            }
             is Row.Header -> heading(holder, row.text, row.button) { (it as? Row.Header)?.button }
             is Row.Top -> {
                 show(view.getChildAt(0) as ImageView, row.coverUrl, 112, false)
@@ -282,12 +288,21 @@ internal class MusicAdapter(private val views: MusicViews, private val listener:
 
     private fun heading(holder: Holder, text: String, button: Button?, buttonOf: (Row?) -> Button?) {
         val view = holder.itemView as ViewGroup
-        (view.getChildAt(0) as TextView).text = text
-        val end = view.getChildAt(1) as TextView
+        // The title has the place of its arrow before them.
+        (view.getChildAt(view.childCount - 2) as TextView).text = text
+        val end = view.getChildAt(view.childCount - 1) as TextView
         end.visibility = if (button == null) View.GONE else View.VISIBLE
         if (button == null) return
         views.paint(end, button, false)
         end.setOnClickListener { buttonOf(rows.getOrNull(holder.bindingAdapterPosition))?.onClick?.invoke() }
+    }
+
+    private fun start(holder: Holder, view: ViewGroup, button: Button?) {
+        val arrow = view.getChildAt(0)
+        arrow.visibility = if (button == null) View.GONE else View.VISIBLE
+        view.setPadding(views.dp(if (button == null) 16 else 4), view.paddingTop, view.paddingRight, view.paddingBottom)
+        arrow.contentDescription = button?.label
+        arrow.setOnClickListener { holder.row<Row.Title>()?.start?.onClick?.invoke() }
     }
 
     private fun texts(view: ViewGroup, title: String, detail: String) {

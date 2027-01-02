@@ -142,6 +142,14 @@ fun FileJob.getQuantityString(
     return service.getQuantityString(pluralRes, quantity, *formatArguments)
 }
 
+/** The notification of a job that can be cancelled, and the same in the explorer. */
+internal fun FileJob.postProgress(
+    title: CharSequence, text: CharSequence?, max: Int, progress: Int, indeterminate: Boolean,
+    file: FileJobProgress.FileProgress?
+) {
+    postNotification(title, text, null, null, max, progress, indeterminate, true, file)
+}
+
 private fun FileJob.postNotification(
     title: CharSequence,
     text: CharSequence?,
@@ -1134,8 +1142,7 @@ private fun FileJob.extractNativelyAttempt(source: Path, targetDirectory: Path, 
  */
 @Throws(IOException::class)
 private fun FileJob.extractInOnePass(source: Path, targetDirectory: Path, archive: ArchiveReader.Source): Boolean {
-    if (!archive.isSplit && !archive.isDzip && archive.magic != ArchiveMagic.RAR &&
-        archive.magic != ArchiveMagic.RAR5) return false
+    if (!archive.isSplit && !archive.isDzip && !archive.isRar) return false
     while (true) {
         try {
             return extractInOnePassAttempt(source, targetDirectory, archive)
@@ -1153,21 +1160,19 @@ private fun FileJob.extractInOnePassAttempt(
     if (targetDirectory.isOnlyForFileService) return false
     val target = targetDirectory.resolveForeign(getTargetFileName(source)).toFile()
     if (target.exists()) return false
-    var passwords = source.archivePasswords
+    val passwords = source.archivePasswords
     val entries = try {
         ArchiveReader.listEntries(archive, passwords)
     } catch (e: ArchiveException) {
-        val cause = e.toFileSystemOrInterruptedIOException(source)
-        if (e.isFinalArchiveError) throw cause
+        if (e.isFinalArchiveError) throw e.toFileSystemOrInterruptedIOException(source)
         return false
+    }
+    // Ask once for the whole archive, before creating any output.
+    if (passwords.isEmpty() && entries.any { it.isEncrypted }) {
+        throw ArchivePasswordRequiredException(source, null)
     }
     if (entries.any { it.requiresNativeSevenZip || !it.isDirectory && it.type != PosixFileType.REGULAR_FILE }) {
         return false
-    }
-    // Ask before writing: otherwise a password prompt would reopen the DZIP for every file.
-    if (archive.isDzip && passwords.isEmpty() && entries.any { it.isEncrypted }) {
-        if (!showUserAction(ArchivePasswordRequiredException(source, null))) throw InterruptedIOException()
-        passwords = source.archivePasswords
     }
     val totalFiles = entries.count { !it.isDirectory }.toLong()
     val totalBytes = entries.sumOf { it.size }
@@ -1196,6 +1201,7 @@ private fun FileJob.extractInOnePassAttempt(
         postCopyMoveNotification(transferInfo, source, CopyMoveType.EXTRACT)
     }
     var isComplete = false
+    var passwordError: ArchivePasswordRequiredException? = null
     try {
         val buffer = ByteArray(256 * 1024)
         val directoryTimes = mutableListOf<Pair<File, Long>>()
@@ -1232,12 +1238,17 @@ private fun FileJob.extractInOnePassAttempt(
         throw e
     } catch (e: IOException) {
         val cause = if (e is ArchiveException) e.toFileSystemOrInterruptedIOException(source) else e
-        if (e.isFinalArchiveError) throw cause
-        if (BuildConfig.DEBUG) Log.d("OMExtract", "classic because one pass failed ($e): $source")
+        if (cause is ArchivePasswordRequiredException) {
+            passwordError = cause
+        } else if (e.isFinalArchiveError) {
+            throw cause
+        }
+        if (BuildConfig.DEBUG) Log.d("OMExtract", "one pass failed ($e): $source")
     } finally {
         if (!isComplete) target.deleteRecursively()
     }
     if (!isComplete && target.exists()) throw IOException("Could not clean up incomplete extraction: $target")
+    passwordError?.let { throw it }
     if (isComplete && BuildConfig.DEBUG) {
         Log.d("OMExtract", "engine=onepass files=$files bytes=$bytes ms=${SystemClock.elapsedRealtime() - startedMs}")
     }
@@ -2094,7 +2105,7 @@ private fun FileJob.postCopyMoveNotification(
     )
 }
 
-class InstallApkJob(private val file: Path) : FileJob() {
+class InstallApkJob(private val file: Path, private val installerApp: String) : FileJob() {
     override fun run() {
         open(
             file, R.string.file_install_apk_from_background_title_format,
@@ -2106,7 +2117,7 @@ class InstallApkJob(private val file: Path) : FileJob() {
                 // PackageInstaller only supports file URI before N.
                 Uri.fromFile(file.toFile())
             }
-            ApkInstallerApps.createIntent(service, uri, file.fileName.toString())
+            ApkInstallerApps.createIntent(service, uri, file.fileName.toString(), installerApp)
         }
     }
 }

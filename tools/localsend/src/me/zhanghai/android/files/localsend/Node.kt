@@ -273,8 +273,8 @@ internal class Node private constructor(private val context: Context) {
         synchronized(deliveries) { deliveries.values.toList() }.forEach { it.cancel() }
     }
 
-    fun clearTransfers() {
-        synchronized(transfersDone) { transfersDone.removeAll { it.isOver } }
+    fun clearTransfers(isSending: Boolean) {
+        synchronized(transfersDone) { transfersDone.removeAll { it.isOver && it.isSending == isSending } }
         changed()
     }
 

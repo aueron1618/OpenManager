@@ -2948,9 +2948,9 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         val archivePaths = files.filterNot { it.isParentDirectoryItem }.map { it.path }
         if (archivePaths.isNotEmpty() && archivePaths.all { isEditableArchivePath(it) }) {
             viewModel.selectFiles(files, false)
-            editArchive(archivePaths.first(), { context ->
-                me.zhanghai.android.files.provider.archive.ArchiveWriteBack.deleteEntries(context, archivePaths)
-            }) { getString(R.string.om_archive_deleted_format, archivePaths.size, it.archive.name) }
+            editArchive(archivePaths.first(), { context, progress ->
+                me.zhanghai.android.files.provider.archive.ArchiveWriteBack.deleteEntries(context, archivePaths, progress)
+            }) { me.zhanghai.android.files.app.application.getString(R.string.om_archive_deleted_format, archivePaths.size, it.archive.name) }
             return
         }
         val isAlreadyInRecycleBin = files.any { it.isInsideRecycleBin }
@@ -3248,6 +3248,7 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         }
         if (!pasteState.copy && validFiles.firstOrNull()?.path?.parent != targetDirectory &&
             moveWithArchiveIfPossible(validFiles.map { it.path }, targetDirectory)) {
+            tellIfHidden(validFiles.map { it.name })
             viewModel.clearPasteState()
             return
         }
@@ -3292,7 +3293,26 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
                 makePathListForJob(fileItemSetOf(validFiles)), targetDirectory, requireContext()
             )
         }
+        tellIfHidden(validFiles.map { it.name })
         viewModel.clearPasteState()
+    }
+
+    /**
+     * Files whose names start with a dot are not seen where they are left, unless hidden files are
+     * shown: it looked as if a .env taken out of an archive had been lost.
+     */
+    private fun tellIfHidden(names: List<String>) {
+        val count = names.count { it.startsWith(".") }
+        if (count == 0 || Settings.FILE_LIST_SHOW_HIDDEN_FILES.valueCompat) return
+        val snackbar = com.google.android.material.snackbar.Snackbar.make(
+            requireActivity().findViewById(android.R.id.content),
+            resources.getQuantityString(R.plurals.om_hidden_only_hint, count, count), 8000
+        )
+        snackbar.view.setOnClickListener {
+            Settings.FILE_LIST_SHOW_HIDDEN_FILES.putValue(true)
+            snackbar.dismiss()
+        }
+        snackbar.show()
     }
 
     private fun makePathListForJob(files: FileItemSet): List<Path> =
@@ -3905,10 +3925,33 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         installApkWithAppOrSystem(file)
     }
 
-    private fun installApkWithAppOrSystem(file: FileItem) {
+    /** A long press on "Install": with what, for this time only (#69). */
+    override fun chooseInstaller(file: FileItem) {
+        val hostActivity = activity ?: return
+        viewLifecycleOwner.lifecycleScope.launch {
+            val choices = withContext(Dispatchers.IO) {
+                InstallerChoice.find(hostActivity.applicationContext, file.name)
+            }
+            if (!isUiAlive) return@launch
+            InstallerChoice.show(hostActivity, choices) { choice ->
+                if (!isUiAlive) return@show
+                when (choice.installer) {
+                    ApkInstallHelper.Installer.ROOT -> installApkWithRoot(file)
+                    ApkInstallHelper.Installer.SHIZUKU ->
+                        OpenApkDialogFragment.installApkWithShizuku(hostActivity, file)
+                    ApkInstallHelper.Installer.DHIZUKU -> hostActivity.installWithDhizuku(file.path) {
+                        if (isUiAlive) installApkWithAppOrSystem(file, "")
+                    }
+                    else -> installApkWithAppOrSystem(file, choice.packageName)
+                }
+            }
+        }
+    }
+
+    private fun installApkWithAppOrSystem(file: FileItem, installerApp: String = ApkInstallerApps.chosen()) {
         if (ApkInstallHelper.isSplitApkBundleName(file.name) &&
-            !ApkInstallerApps.canInstall(requireContext(), file.name)) {
-            ApkInstallerApps.warnIfMissing(requireContext())
+            !ApkInstallerApps.canInstall(requireContext(), file.name, installerApp)) {
+            ApkInstallerApps.warnIfMissing(requireContext(), installerApp)
             val hostActivity = activity
             if (hostActivity != null) {
                 hostActivity.runWithProgressDialog(
@@ -3934,9 +3977,9 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
             if (path.isLinuxPath) Uri.fromFile(path.toFile()) else null
         }
         if (uri != null) {
-            startActivitySafe(ApkInstallerApps.createIntent(requireContext(), uri, file.name))
+            startActivitySafe(ApkInstallerApps.createIntent(requireContext(), uri, file.name, installerApp))
         } else {
-            FileJobService.installApk(path, requireContext())
+            FileJobService.installApk(path, requireContext(), installerApp)
         }
     }
 
@@ -3953,6 +3996,12 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
     }
 
     override fun installApkWithRoot(file: FileItem) {
+        ApkInstallHelper.confirmInstall(requireContext(), file.name, ApkInstallHelper.Installer.ROOT) {
+            if (isUiAlive) installApkWithRootNow(file)
+        }
+    }
+
+    private fun installApkWithRootNow(file: FileItem) {
         val hostActivity = activity ?: return
         val progressDialog = MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.installing_with_root)
@@ -4110,9 +4159,9 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
     private fun proceedRenameFile(file: FileItem, newName: String) {
         if (isEditableArchivePath(file.path)) {
             viewModel.selectFile(file, false)
-            editArchive(file.path, { context ->
-                me.zhanghai.android.files.provider.archive.ArchiveWriteBack.renameEntry(context, file.path, newName)
-            }) { getString(R.string.om_archive_renamed_format, newName, it.archive.name) }
+            editArchive(file.path, { context, progress ->
+                me.zhanghai.android.files.provider.archive.ArchiveWriteBack.renameEntry(context, file.path, newName, progress)
+            }) { me.zhanghai.android.files.app.application.getString(R.string.om_archive_renamed_format, newName, it.archive.name) }
             return
         }
         if (!canWriteTo(currentPath)) {
@@ -4299,6 +4348,7 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         }
         val path = currentPath.resolve(name)
         FileJobService.create(path, false, requireContext())
+        tellIfHidden(listOf(name))
     }
 
     fun showCreateDirectoryDialog() {
@@ -4317,6 +4367,7 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         }
         val path = currentPath.resolve(name)
         FileJobService.create(path, true, requireContext())
+        tellIfHidden(listOf(name))
     }
 
     fun showKeystoreGeneratorDialog(fileName: String? = null, format: String? = null) {
@@ -4396,6 +4447,7 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         }
 
         FileJobService.copy(makePathListForJob(fileItemSetOf(validFiles)), targetDirectory, requireContext())
+        tellIfHidden(validFiles.map { it.name })
         viewModel.selectFiles(files, false)
     }
 
@@ -4470,45 +4522,63 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         path.isArchivePath && me.zhanghai.android.files.provider.archive.ArchiveWriteBack.isSupported(path)
 
     /**
-     * Runs [edit] on the archive of [anyPath] in the background, then reloads both panes; an APK
-     * is offered for signing (its signature no longer matches), anything else gets [done].
+     * Runs [edit] on the archive of [anyPath] as a file job, with its progress on screen and in a
+     * notification, then reloads both panes; an APK is offered for signing (its signature no longer
+     * matches), anything else gets [done].
      */
     private fun editArchive(
         anyPath: Path,
-        edit: (android.content.Context) -> me.zhanghai.android.files.provider.archive.ArchiveWriteBack.AddResult,
+        edit: (
+            android.content.Context, me.zhanghai.android.files.provider.archive.ArchiveEditProgress
+        ) -> me.zhanghai.android.files.provider.archive.ArchiveWriteBack.AddResult,
         afterSuccess: () -> Unit = {},
+        title: String? = null,
         done: (me.zhanghai.android.files.provider.archive.ArchiveWriteBack.AddResult) -> String
     ) {
+        val archiveName = archiveNameOf(anyPath)
+        runArchiveJob(title ?: getString(R.string.om_archive_changing_format, archiveName), archiveName, edit) { changed ->
+            afterSuccess()
+            val activity = activity
+            if (changed.isApk && activity != null) offerToSignChangedApk(activity, changed.archive) else showArchiveResult(done(changed))
+        }
+    }
+
+    private fun archiveNameOf(path: Path): String =
+        try { path.archiveFile.fileName.toString() } catch (_: Exception) { "?" }
+
+    /** [onSuccess] runs in the main thread, also when this screen was left meanwhile. */
+    private fun <T : Any> runArchiveJob(
+        title: String,
+        archiveName: String,
+        edit: (android.content.Context, me.zhanghai.android.files.provider.archive.ArchiveEditProgress) -> T,
+        errorFormat: Int = R.string.om_archive_edit_failed_format,
+        onSuccess: (T) -> Unit
+    ) {
         val context = requireContext().applicationContext
-        val archiveName = try { anyPath.archiveFile.fileName.toString() } catch (_: Exception) { "?" }
         val host = activity as? FileListActivity
-        viewLifecycleOwner.lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { edit(context) } }
-            if (me.zhanghai.android.files.BuildConfig.DEBUG) {
-                android.util.Log.i(
-                    "OMArchiveEdit",
-                    result.fold({ "Changed ${it.archive.name}: ${it.names.joinToString(",")}" }, { "Failed in $archiveName: $it" })
-                )
+        FileJobService.editArchive(title, context, edit, { error ->
+            if (me.zhanghai.android.files.BuildConfig.DEBUG) android.util.Log.i("OMArchiveEdit", "Failed in $archiveName: $error")
+            if (error is java8.nio.file.FileAlreadyExistsException) {
+                context.getString(R.string.om_archive_entry_exists_format, error.file ?: "")
+            } else {
+                context.getString(errorFormat, archiveName, error.message ?: error.javaClass.simpleName)
             }
+        }) { result ->
             if (isAdded) reload()
             host?.let { activity ->
                 if (!activity.isFinishing) {
-                    runCatching { activity.getOppositeFragment(this@FileListFragment).reload() }
+                    runCatching { activity.getOppositeFragment(this).reload() }
                 }
             }
-            result.onSuccess { changed ->
-                afterSuccess()
-                val activity = activity ?: return@onSuccess
-                if (changed.isApk) offerToSignChangedApk(activity, changed.archive) else showToast(done(changed))
-            }.onFailure { error ->
-                if (!isAdded) return@onFailure
-                if (error is java8.nio.file.FileAlreadyExistsException) {
-                    showToast(getString(R.string.om_archive_entry_exists_format, error.file ?: ""))
-                } else {
-                    showToast(getString(R.string.om_archive_edit_failed_format, archiveName, error.message ?: error.javaClass.simpleName))
-                }
-            }
+            if (result != null) onSuccess(result)
         }
+    }
+
+    /** Also when this screen was left. */
+    private fun showArchiveResult(text: String) {
+        android.widget.Toast.makeText(
+            me.zhanghai.android.files.app.application, text, android.widget.Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun offerToSignChangedApk(activity: android.app.Activity, apk: java.io.File) {
@@ -4536,54 +4606,33 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         if (fromArchive && intoArchive) {
             val targetArchive = target.archiveFile
             if (sources.all { it.archiveFile == targetArchive }) {
-                editArchive(target, { context ->
-                    me.zhanghai.android.files.provider.archive.ArchiveWriteBack.moveEntries(context, sources, target)
-                }) { getString(R.string.om_archive_moved_format, sources.size, it.archive.name) }
+                editArchive(target, { context, progress ->
+                    me.zhanghai.android.files.provider.archive.ArchiveWriteBack.moveEntries(context, sources, target, progress)
+                }) { me.zhanghai.android.files.app.application.getString(R.string.om_archive_moved_format, sources.size, it.archive.name) }
                 return true
             }
             if (sources.all { it.archiveFile != targetArchive }) {
-                val context = requireContext().applicationContext
-                val targetArchiveName = try { targetArchive.fileName.toString() } catch (_: Exception) { "?" }
-                val host = activity as? FileListActivity
-                viewLifecycleOwner.lifecycleScope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching {
-                            me.zhanghai.android.files.provider.archive.ArchiveWriteBack.transferBetweenArchives(
-                                context, sources, target, move = true
-                            )
-                        }
+                runArchiveJob(
+                    getString(R.string.om_archive_adding_format, sources.size, archiveNameOf(target)), archiveNameOf(target),
+                    { context, progress ->
+                        me.zhanghai.android.files.provider.archive.ArchiveWriteBack.transferBetweenArchives(
+                            context, sources, target, move = true, progress
+                        )
                     }
-                    if (isAdded) reload()
-                    host?.let { activity ->
-                        if (!activity.isFinishing) {
-                            runCatching { activity.getOppositeFragment(this@FileListFragment).reload() }
-                        }
-                    }
-                    result.onSuccess { transferred ->
-                        val activity = activity ?: return@onSuccess
-                        if (transferred.targetIsApk) {
-                            offerToSignChangedApk(activity, transferred.targetArchive)
-                        } else if (transferred.sourceIsApk && transferred.sourceArchive != null) {
-                            offerToSignChangedApk(activity, transferred.sourceArchive)
-                        } else {
-                            showToast(
-                                getString(
-                                    R.string.om_archive_moved_format,
-                                    transferred.targetNames.size,
-                                    transferred.targetArchive.name
-                                )
+                ) { transferred ->
+                    val activity = activity
+                    if (transferred.targetIsApk && activity != null) {
+                        offerToSignChangedApk(activity, transferred.targetArchive)
+                    } else if (transferred.sourceIsApk && transferred.sourceArchive != null && activity != null) {
+                        offerToSignChangedApk(activity, transferred.sourceArchive)
+                    } else {
+                        showArchiveResult(
+                            me.zhanghai.android.files.app.application.getString(
+                                R.string.om_archive_moved_format,
+                                transferred.targetNames.size,
+                                transferred.targetArchive.name
                             )
-                        }
-                    }.onFailure { error ->
-                        if (isAdded) {
-                            showToast(
-                                getString(
-                                    R.string.om_archive_edit_failed_format,
-                                    targetArchiveName,
-                                    error.message ?: error.javaClass.simpleName
-                                )
-                            )
-                        }
+                        )
                     }
                 }
                 return true
@@ -4597,20 +4646,23 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
                 return true
             }
             val appContext = requireContext().applicationContext
-            editArchive(target, { context ->
-                me.zhanghai.android.files.provider.archive.ArchiveWriteBack.addFiles(context, target, sources)
+            editArchive(target, { context, progress ->
+                me.zhanghai.android.files.provider.archive.ArchiveWriteBack.addFiles(context, target, sources, progress)
             }, afterSuccess = {
                 // The originals go once they are inside the archive.
                 FileJobService.delete(sources, appContext)
-            }) { getString(R.string.om_archive_added_format, it.names.size, it.archive.name) }
+            }, title = getString(R.string.om_archive_adding_format, sources.size, archiveNameOf(target))) { me.zhanghai.android.files.app.application.getString(R.string.om_archive_added_format, it.names.size, it.archive.name) }
             return true
         }
         if (!canWriteTo(target)) return false
         // Out of an archive: extracted first, removed from the archive only if that worked.
-        editArchive(sources.first(), { context ->
-            for (source in sources) copyOutOfArchive(source, target.resolve(source.fileName.toString()))
-            me.zhanghai.android.files.provider.archive.ArchiveWriteBack.deleteEntries(context, sources)
-        }) { getString(R.string.om_archive_moved_format, sources.size, target.fileName?.toString() ?: "/") }
+        editArchive(sources.first(), { context, progress ->
+            for (source in sources) {
+                progress.preparing(source.fileName.toString())
+                copyOutOfArchive(source, target.resolve(source.fileName.toString()))
+            }
+            me.zhanghai.android.files.provider.archive.ArchiveWriteBack.deleteEntries(context, sources, progress)
+        }) { me.zhanghai.android.files.app.application.getString(R.string.om_archive_moved_format, sources.size, target.fileName?.toString() ?: "/") }
         return true
     }
 
@@ -4636,61 +4688,40 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
             return false
         }
         if (sources.isEmpty()) return true
-        val context = requireContext().applicationContext
-        val archiveName = try { target.archiveFile.fileName.toString() } catch (_: Exception) { "?" }
+        val archiveName = archiveNameOf(target)
         if (sources.all { it.isArchivePath && it.archiveFile == target.archiveFile }) {
             // Copy and paste inside the same archive.
-            editArchive(target, { ctx ->
-                me.zhanghai.android.files.provider.archive.ArchiveWriteBack.copyEntries(ctx, sources, target)
-            }) { getString(R.string.om_archive_added_format, it.names.size, it.archive.name) }
+            editArchive(target, { ctx, progress ->
+                me.zhanghai.android.files.provider.archive.ArchiveWriteBack.copyEntries(ctx, sources, target, progress)
+            }) { me.zhanghai.android.files.app.application.getString(R.string.om_archive_added_format, it.names.size, it.archive.name) }
             return true
         }
         if (sources.any { it.isArchivePath && it.archiveFile == target.archiveFile }) {
             showToast(R.string.om_err_copy_into_archive)
             return true
         }
-        showToast(getString(R.string.om_archive_adding_format, sources.size, archiveName))
-        val host = activity as? FileListActivity
-        val lifecycleScopeOwner = viewLifecycleOwner
-        lifecycleScopeOwner.lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    me.zhanghai.android.files.provider.archive.ArchiveWriteBack.addFiles(context, target, sources)
-                }
-            }
+        runArchiveJob(
+            getString(R.string.om_archive_adding_format, sources.size, archiveName), archiveName,
+            { context, progress ->
+                me.zhanghai.android.files.provider.archive.ArchiveWriteBack.addFiles(context, target, sources, progress)
+            },
+            R.string.om_archive_add_failed_format
+        ) { added ->
             if (me.zhanghai.android.files.BuildConfig.DEBUG) {
-                android.util.Log.i(
-                    "OMArchiveAdd",
-                    result.fold(
-                        { "Added ${it.names.joinToString(",")} into ${it.archive.name} apk=${it.isApk}" },
-                        { "Failed into $archiveName: $it" }
-                    )
-                )
+                android.util.Log.i("OMArchiveAdd", "Added ${added.names.joinToString(",")} into ${added.archive.name} apk=${added.isApk}")
             }
-            result.onSuccess { added ->
-                if (isAdded) reload()
-                host?.let { activity ->
-                    if (!activity.isFinishing) {
-                        runCatching { activity.getOppositeFragment(this@FileListFragment).reload() }
+            val activity = activity
+            if (added.isApk && activity != null) {
+                MaterialAlertDialogBuilder(activity)
+                    .setTitle(R.string.om_archive_saved_apk_title)
+                    .setMessage(getString(R.string.om_archive_added_apk_message, added.names.size, added.archive.name))
+                    .setPositiveButton(R.string.om_archive_sign_now) { _, _ ->
+                        ApkSignerHelper.signApk(activity, Paths.get(added.archive.absolutePath))
                     }
-                }
-                val activity = activity ?: return@onSuccess
-                if (added.isApk) {
-                    MaterialAlertDialogBuilder(activity)
-                        .setTitle(R.string.om_archive_saved_apk_title)
-                        .setMessage(getString(R.string.om_archive_added_apk_message, added.names.size, added.archive.name))
-                        .setPositiveButton(R.string.om_archive_sign_now) { _, _ ->
-                            ApkSignerHelper.signApk(activity, Paths.get(added.archive.absolutePath))
-                        }
-                        .setNegativeButton(R.string.close, null)
-                        .show()
-                } else {
-                    showToast(getString(R.string.om_archive_added_format, added.names.size, added.archive.name))
-                }
-            }.onFailure { error ->
-                if (isAdded) {
-                    showToast(getString(R.string.om_archive_add_failed_format, archiveName, error.message ?: error.javaClass.simpleName))
-                }
+                    .setNegativeButton(R.string.close, null)
+                    .show()
+            } else {
+                showArchiveResult(me.zhanghai.android.files.app.application.getString(R.string.om_archive_added_format, added.names.size, added.archive.name))
             }
         }
         return true
@@ -4716,6 +4747,7 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         }
 
         if (moveWithArchiveIfPossible(validFiles.map { it.path }, targetDirectory)) {
+            tellIfHidden(validFiles.map { it.name })
             viewModel.selectFiles(files, false)
             return
         }
@@ -4738,6 +4770,7 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         }
 
         FileJobService.move(makePathListForJob(fileItemSetOf(validFiles)), targetDirectory, requireContext())
+        tellIfHidden(validFiles.map { it.name })
         viewModel.selectFiles(files, false)
     }
 

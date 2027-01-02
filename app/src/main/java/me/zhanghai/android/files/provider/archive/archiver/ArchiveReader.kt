@@ -74,6 +74,7 @@ object ArchiveReader {
             fallback?.takeIf { it.magic == magic && it.alternatives } ?: ArchiveFormatFallback(magic)
         }
         val isDzip: Boolean get() = magic == ArchiveMagic.DZIP && !probe.alternatives
+        val isRar: Boolean get() = (magic == ArchiveMagic.RAR || magic == ArchiveMagic.RAR5) && !probe.alternatives
         val isSevenZip: Boolean get() = magic == ArchiveMagic.SEVEN_Z && !probe.alternatives
 
         private fun probeStream(): InputStream {
@@ -138,8 +139,38 @@ object ArchiveReader {
             return SplitVolumes.join(channels, zipDisks)
         }
 
+        /** To read it with libarchive, which does not decrypt RAR: what it gives is without its password. */
         @Throws(IOException::class)
-        fun newInputStream(): InputStream =
+        fun open(passwords: List<String>, isForData: Boolean): Pair<SeekableByteChannel, RarAccess?> {
+            val source = newByteChannel()
+            val channel = CacheSizeSeekableByteChannel(source)
+            try {
+                if (!isRar) return channel to null
+                val volumes = if (isSplit) SplitVolumes.placesOf(source) else longArrayOf(0, channel.size())
+                return RarAccess.open(channel, volumes, passwords, charsetKey(this), isForData)
+            } catch (e: Throwable) {
+                runCatching { channel.close() }
+                throw e
+            }
+        }
+
+        /** As [open], for what cannot be read at any place of it. */
+        @Throws(IOException::class)
+        fun openStream(passwords: List<String>, isForData: Boolean): Pair<InputStream, RarAccess?> {
+            if (!isRar) return newInputStream() to null
+            val (channel, rar) = try {
+                open(passwords, isForData)
+            } catch (e: Exception) {
+                if (e.isFinalArchiveError) throw e
+                return newInputStream() to null
+            }
+            if (rar != null) return SplitVolumes.ChannelInputStream(channel) to rar
+            runCatching { channel.close() }
+            return newInputStream() to null
+        }
+
+        @Throws(IOException::class)
+        private fun newInputStream(): InputStream =
             if (isSplit) SplitVolumes.ChannelInputStream(newByteChannel()) else file.newInputStream()
 
         /** [error] with what the user can check: how many volumes there are and which is the last. */
@@ -409,7 +440,7 @@ object ArchiveReader {
             probe.read {
                 try {
                     source.withStreamFallback { stream ->
-                        val (archive, closeable) = openArchive(source, passwords, stream)
+                        val (archive, closeable) = openArchive(source, passwords, stream, isForData = false)
                         closeable.use {
                             buildList {
                                 while (true) add(archive.readEntry(charset) ?: break)
@@ -640,7 +671,7 @@ object ArchiveReader {
         charset: Charset,
         forceStreamMode: Boolean
     ): InputStream? {
-        val (archive, closeable) = openArchive(source, passwords, forceStreamMode)
+        val (archive, closeable) = openArchive(source, passwords, forceStreamMode, isForData = true)
         var successful = false
         return try {
             while (true) {
@@ -668,20 +699,24 @@ object ArchiveReader {
         source: Source, passwords: List<String>
     ): Pair<ReadArchive, ArchiveCloseable> =
         source.probe.read {
-            source.withStreamFallback { stream -> openArchive(source, passwords, stream) }
+            source.withStreamFallback { stream -> openArchive(source, passwords, stream, isForData = true) }
         }
 
     private fun openArchive(
         source: Source,
         passwords: List<String>,
-        forceStreamMode: Boolean
+        forceStreamMode: Boolean,
+        isForData: Boolean
     ): Pair<ReadArchive, ArchiveCloseable> {
-        val input: Closeable = if (forceStreamMode) source.newInputStream()
-            else CacheSizeSeekableByteChannel(source.newByteChannel())
+        val (input, rar) = if (forceStreamMode) {
+            source.openStream(passwords, isForData)
+        } else {
+            source.open(passwords, isForData)
+        }
         var archive: ReadArchive? = null
         try {
             archive = if (input is InputStream) {
-                ReadArchive(input, passwords, source.probe)
+                ReadArchive(input, passwords, source.probe, rar)
             } else {
                 val channel = input as SeekableByteChannel
                 val translated = if (source.isDzip) try {
@@ -690,7 +725,7 @@ object ArchiveReader {
                     // UA alone is only a hint. Structural rejection may be a false signature.
                     throw ArchiveFormatFallback.InvalidHeader(ArchiveMagic.DZIP).apply { addSuppressed(e) }
                 } else channel
-                ReadArchive(translated, passwords, source.probe)
+                ReadArchive(translated, passwords, source.probe, rar)
             }
             archive.readFirstHeader()
             return archive to ArchiveCloseable(archive, input)

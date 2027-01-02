@@ -35,8 +35,8 @@ object OmPluginCode {
         JAVA_TOOLS to "b02933769b0dce8c18e50ae5db94a0555aa02082fed627a69684342e0b6213b7",
         KEY_ATTESTATION to "86517e3a351d604f43a8b311144e68732c2901f4ac7326a8daba6fa8ac01ffdb",
         MCP to "f3ee799fa40183f025e60a57e6dc47600d6c4547a0034147d56c0c19b96ab9d9",
-        MUSIC to "a1daf6f50737a3403510f36bbb5d0564242cc06f102c0885fb1d86d0cead4d33",
-        LOCALSEND to "d4ba436d67d2555b97ec2f1bab989ba11e65112e93dedc913caa1818d3d32362"
+        MUSIC to "c41dac0c20c92843c2626838bd1132a6985d34cbd06c76448a2e6ab2b277d662",
+        LOCALSEND to "06c8d4b186db764c326637943d6e08d41b371c0f9112018f602b200a93078c9a"
     )
 
     /** The class in it that the app starts from: a [PluginScreen] for the ones of [SCREENS]. */

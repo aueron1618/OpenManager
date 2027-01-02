@@ -186,6 +186,10 @@ system_night() {
     log "      (the system did not switch to night=$1: configuration says '${cur:-?}')"
     return 1
 }
+# With its screen off the Android 10 emulator suspends and its adb may never come back (3.8.45
+# run, twice; the same with the 3.8.44 app): the kernel stays awake, the screen still goes off.
+timeout 20 adb shell "su 0 sh -c 'echo om_e2e > /sys/power/wake_lock'" 2>/dev/null || true
+log "      kept awake by: $(timeout 20 adb shell "su 0 cat /sys/power/wake_lock" 2>/dev/null | tr -d '\r')"
 adb shell pm grant $PKG android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
 adb shell pm grant $PKG android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null || true
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2>/dev/null || true

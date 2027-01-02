@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageButton
@@ -68,7 +69,7 @@ import java.util.Locale
 /**
  * The music player: the cover or the lyrics of the song, the controls and the queue. The music
  * itself plays in [MusicService], so it goes on in the background (notification, lock screen, the bar
- * of the file list) when this is closed with Back or the arrow; ✕ stops it. The songs are the audio
+ * of the file list) when this is closed with Back, the arrow or a swipe down; ✕ stops it. The songs are the audio
  * files of the folder, as in MT's player (user request).
  */
 class AudioPlayerActivity : AppActivity() {
@@ -95,6 +96,7 @@ class AudioPlayerActivity : AppActivity() {
     private lateinit var coverView: CoverView
     private lateinit var lyricsPage: LyricsPage
     private lateinit var queueSheet: MusicQueueSheet
+    private var swipeDown: SwipeDown? = null
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -157,6 +159,12 @@ class AudioPlayerActivity : AppActivity() {
         findViews()
         applyPalette()
         setListeners()
+        swipeDown = SwipeDown(this, root, palette.screenBg, ::canSwipeDown) {
+            leaveToIncomingFile()
+            // It is already out of sight.
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
         lyricsPage.setLyrics(null, 0)
         // Recreated (a rotation, another theme): what plays goes on, whatever this was opened with.
         connect(if (savedInstanceState == null) intent.extraPath else null)
@@ -205,6 +213,20 @@ class AudioPlayerActivity : AppActivity() {
 
         if (this::queueSheet.isInitialized) queueSheet.dismiss()
         releaseController()
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        swipeDown?.onTouch(event) { super.dispatchTouchEvent(it) } == true || super.dispatchTouchEvent(event)
+
+    /** From the cover or anywhere above the seek bar. Not from the lyrics, that scroll. */
+    private fun canSwipeDown(x: Float, y: Float): Boolean {
+        val location = IntArray(2)
+        pager.getLocationInWindow(location)
+        val isOnPager = x >= location[0] && x < location[0] + pager.width &&
+            y >= location[1] && y < location[1] + pager.height
+        if (isOnPager) return pager.currentItem == PAGE_COVER
+        seekBar.getLocationInWindow(location)
+        return y < location[1]
     }
 
     private fun findViews() {

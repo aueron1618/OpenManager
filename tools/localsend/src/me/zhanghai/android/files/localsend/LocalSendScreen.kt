@@ -5,16 +5,22 @@
 
 package me.zhanghai.android.files.localsend
 
-import android.app.Activity
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.text.format.Formatter
-import android.view.View
 import android.widget.EditText
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import androidx.activity.result.ActivityResultLauncher
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -25,13 +31,14 @@ import me.zhanghai.android.files.extensions.OmPluginManager
 import me.zhanghai.android.files.extensions.OmPluginScreenActivity
 import me.zhanghai.android.files.extensions.OmPluginService
 import me.zhanghai.android.files.extensions.PluginScreen
+import me.zhanghai.android.files.provider.linux.isLinuxPath
 import java.io.File
 import java.util.concurrent.Executors
 
-/** Receiving, what is going to be sent, the devices of the network to send it to, and how it goes. */
+/** Three pages, as in LocalSend: receiving; what is sent, and to whom; and the settings. */
 class LocalSendScreen : PluginScreen {
     private lateinit var host: PluginScreen.Host
-    private lateinit var activity: Activity
+    private lateinit var activity: AppCompatActivity
     private lateinit var node: Node
     private lateinit var views: Views
     private val main = Handler(Looper.getMainLooper())
@@ -40,22 +47,61 @@ class LocalSendScreen : PluginScreen {
     private val observer = Observer<OmPluginService.Status> { show() }
     private val rows = HashMap<Transfer, Views.Progress>()
 
-    private var isCounting = false
+    private lateinit var tabs: Views.Tabs
+    private lateinit var scroll: ScrollView
+    private lateinit var pickFiles: ActivityResultLauncher<Unit>
+    private lateinit var pickMedia: ActivityResultLauncher<Unit>
+    private lateinit var pickFolder: ActivityResultLauncher<Unit>
+    private lateinit var pickTarget: ActivityResultLauncher<Unit>
 
     override fun open(host: PluginScreen.Host) {
         this.host = host
-        activity = host.activity()
+        activity = host.activity() as AppCompatActivity
         node = Node.get(activity)
         views = Views(activity)
         isOpen = true
-        val chosen = OmPluginScreenActivity.chosenFiles
-        if (chosen.isNotEmpty()) {
+        current = this
+        build()
+        val files = OmPluginScreenActivity.chosenFiles
+        if (files.isNotEmpty()) {
             OmPluginScreenActivity.chosenFiles = emptyList()
-            count(chosen)
+            tab = SEND
+            chosen = null
+            add { Chosen.Counter(files).count() }
         }
         host.busy(Texts.LOOKING.get())
         // Also when it comes back, and not while something else is in front.
         (activity as LifecycleOwner).lifecycle.addObserver(life)
+    }
+
+    /** The bar goes below what the app draws, and takes from it the place of the bar of the system. */
+    private fun build() {
+        val page = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as LinearLayout
+        scroll = page.getChildAt(1) as ScrollView
+        tabs = views.Tabs(
+            listOf(Views.Icon.WIFI to Texts.RECEIVE.get(), Views.Icon.SEND to Texts.SEND.get(), Views.Icon.SETTINGS to Texts.SETTINGS.get())
+        ) { go(it) }
+        page.addView(tabs.view)
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(bars.left, 0, bars.right, 0)
+            tabs.view.setPadding(bars.left, 0, bars.right, bars.bottom)
+            insets
+        }
+        ViewCompat.requestApplyInsets(scroll)
+        // What is chosen also comes when Android closed this screen meanwhile: they have a name.
+        val results = activity.activityResultRegistry
+        pickFiles = results.register("localsend_files", PickFiles("*/*")) { addPaths(it) }
+        pickMedia = results.register("localsend_media", PickFiles("image/*", "video/*")) { addPaths(it) }
+        pickFolder = results.register("localsend_folder", PickFolder()) { if (it != null) addPaths(listOf(it)) }
+        pickTarget = results.register("localsend_target", PickFolder()) { if (it != null) setFolder(it) }
+    }
+
+    private fun go(index: Int) {
+        if (index == tab) return
+        tab = index
+        show()
+        scroll.scrollTo(0, 0)
     }
 
     private val life = object : LifecycleEventObserver {
@@ -100,22 +146,31 @@ class LocalSendScreen : PluginScreen {
 
     override fun close() {
         isOpen = false
+        if (current === this) current = null
+        for (launcher in listOf(pickFiles, pickMedia, pickFolder, pickTarget)) launcher.unregister()
         (activity as LifecycleOwner).lifecycle.removeObserver(life)
         if (isStarted) stop()
         order.shutdown()
     }
 
-    /** What is going to be sent stays when the phone is turned. */
-    private fun count(paths: List<Path>) {
-        isCounting = true
-        chosen = null
-        val resolver = Chosen.Counter(paths)
+    private fun addPaths(paths: List<Path>) {
+        val new = paths.filter { chosen?.has(it) != true }
+        if (new.isNotEmpty()) add { Chosen.Counter(new).count() }
+    }
+
+    /** What [find] brings, which can take long, goes with the rest. It stays when the phone is turned. */
+    private fun add(find: () -> Chosen?) {
+        ++counting
+        show()
         Thread({
-            val result = resolver.count()
+            val result = runCatching(find)
             main.post {
-                isCounting = false
-                chosen = result
-                if (isOpen) show()
+                --counting
+                val new = result.getOrNull()
+                if (new != null) chosen = chosen?.plus(new) ?: new
+                val screen = current ?: return@post
+                if (new == null) screen.host.toast(result.exceptionOrNull()?.let { it.message ?: it.toString() } ?: Texts.EMPTY_CLIPBOARD.get())
+                screen.show()
             }
         }, "om-localsend-count").start()
     }
@@ -139,55 +194,98 @@ class LocalSendScreen : PluginScreen {
         if (!isOpen) return
         val store = node.store
         val status = OmPluginService.status.value!!
+        // What starts to come in is shown, unless something is being sent.
+        val running = node.transfers.filter { !it.isOver }
+        val incoming = running.firstOrNull { !it.isSending }
+        if (incoming != null && incoming !== followed) {
+            followed = incoming
+            if (running.none { it.isSending }) tab = RECEIVE
+        }
         val state = listOf(
-            isCounting, chosen, node.devices, node.transfers.map { it to it.state }, node.lastReceived, node.isReceiving, status.pluginId,
+            tab, counting, chosen, node.devices, node.transfers.map { it to it.state }, node.lastReceived, node.isReceiving, status.pluginId,
             status.error, store.alias, store.folder, store.pin, Discovery.ownAddresses()
         )
         if (state == shown) return
         shown = state
         host.clear()
         rows.clear()
-        showReceive()
+        main.removeCallbacks(tick)
+        tabs.select(tab)
+        when (tab) {
+            RECEIVE -> showReceive()
+            SEND -> showSend()
+            SETTINGS -> showSettings()
+        }
+    }
 
-        host.heading(Texts.TO_SEND.get())
+    private fun showSend() {
+        host.heading(Texts.SELECTION.get())
+        host.view(views.tiles(
+            views.tile(Views.Icon.FILE, Texts.FILE.get()) { pickFiles.launch(Unit) },
+            views.tile(Views.Icon.MEDIA, Texts.MEDIA.get()) { pickMedia.launch(Unit) },
+            views.tile(Views.Icon.PASTE, Texts.PASTE.get()) { paste() }
+        ))
+        host.view(views.tiles(
+            views.tile(Views.Icon.TEXT, Texts.ONE_TEXT.get()) { writeText() },
+            views.tile(Views.Icon.FILES, Texts.ONE_FOLDER.get()) { pickFolder.launch(Unit) },
+            views.tile(Views.Icon.APPS, Texts.APP.get()) {
+                AppList(activity, views) { label, apks -> add { Chosen.app(label, apks) } }.show()
+            }
+        ))
         val chosen = chosen
-        val what = when {
-            isCounting -> views.row(Views.Icon.FILES, Texts.COUNTING.get(), null)
-            chosen == null -> views.row(Views.Icon.FILES, "", Texts.HOW.get())
-            else -> views.row(
+        host.view(when {
+            counting > 0 -> views.card(views.row(Views.Icon.FILES, Texts.COUNTING.get(), null))
+            chosen == null -> views.text(Texts.HOW.get(), 12.5f).apply { setPadding(views.dp(4), 0, views.dp(4), 0) }
+            else -> views.card(views.row(
                 if (chosen.text != null) Views.Icon.EDIT else Views.Icon.FILES, chosen.title,
                 listOfNotNull(
                     if (chosen.text == null) Texts.FILES.get(chosen.items.size, size(chosen.items.sumOf { it.size })) else null,
                     if (chosen.failed > 0) Texts.NOT_READ.get(chosen.failed) else null
-                ).joinToString("\n")
-            )
-        }
-        host.view(views.card(what, views.buttons(views.button(Views.Icon.EDIT, Texts.TEXT.get()) { writeText() })))
+                ).joinToString("\n"),
+                views.iconButton(Views.Icon.CLOSE, Texts.CLEAR.get()) {
+                    Companion.chosen = null
+                    show()
+                }
+            ))
+        })
 
-        host.heading(Texts.DEVICES.get())
+        host.view(views.heading(
+            Texts.DEVICES.get(),
+            views.iconButton(Views.Icon.REFRESH, Texts.SEARCH.get()) { node.look(true) },
+            views.iconButton(Views.Icon.TARGET, Texts.ADDRESS.get()) { askAddress() }
+        ))
         val devices = node.devices
         val list = if (devices.isEmpty()) listOf(views.row(Views.Icon.WIFI, "", Texts.LOOKING.get())) else devices.map { device ->
             val isPhone = device.type == "mobile"
             val detail = listOf(device.model, device.address?.hostAddress.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
             views.row(if (isPhone) Views.Icon.PHONE else Views.Icon.COMPUTER, device.alias, if (device.isHttps) detail else detail + "\n" + Texts.PLAIN.get()) { send(device, null) }
         }
-        host.view(views.card(*list.toTypedArray(), views.buttons(
-            views.button(Views.Icon.REFRESH, Texts.SEARCH.get()) { node.look(true) },
-            views.button(Views.Icon.ADD, Texts.ADDRESS.get()) { askAddress() }
-        )))
+        host.view(views.card(*list.toTypedArray()))
+        showTransfers(true)
+    }
 
-        showTransfers()
-
-        host.heading(Texts.OPTIONS.get())
+    private fun showSettings() {
+        val store = node.store
+        host.heading(Texts.RECEIVE.get())
         host.view(views.card(
-            views.row(Views.Icon.PHONE, Texts.NAME.get(), node.store.alias) {
-                ask(Texts.NAME.get(), node.store.alias) { node.store.setAlias(it); changed() }
+            views.switch(Views.Icon.LOCK, Texts.ASKS_PIN.get(), store.pin.ifEmpty { Texts.NO_PIN.get() }, store.pin.isNotEmpty()) { isOn ->
+                if (isOn) ask(Texts.PIN.get(), "", onClosed = { redraw() }) { store.setPin(it) } else {
+                    store.setPin("")
+                    changed()
+                }
             },
-            views.row(Views.Icon.FILES, Texts.FOLDER.get(), node.store.folder.path) { ask(Texts.FOLDER.get(), node.store.folder.path) { setFolder(it) } },
-            views.row(Views.Icon.LOCK, Texts.PIN.get(), node.store.pin.ifEmpty { Texts.NO_PIN.get() }) {
-                ask(Texts.PIN.get(), node.store.pin) { node.store.setPin(it); changed() }
-            }
+            views.row(Views.Icon.FILES, Texts.FOLDER.get(), store.folder.path) { pickTarget.launch(Unit) }
         ))
+        host.heading(Texts.NETWORK.get())
+        host.view(views.card(
+            views.row(Views.Icon.PHONE, Texts.NAME.get(), store.alias) { ask(Texts.NAME.get(), store.alias) { store.setAlias(it); changed() } }
+        ))
+    }
+
+    /** Also if nothing changed: a switch that was touched goes back. */
+    private fun redraw() {
+        shown = null
+        show()
     }
 
     private fun changed() {
@@ -202,19 +300,19 @@ class LocalSendScreen : PluginScreen {
         val other = status.pluginId?.takeIf { it != LocalSendService.PLUGIN_ID }
         val isOn = node.isReceiving && status.pluginId == LocalSendService.PLUGIN_ID
         val detail = when {
-            isOn -> Texts.LISTENING.get(node.store.alias) + Discovery.ownAddresses().joinToString("") { "\n" + it.hostAddress }
+            isOn -> Texts.LISTENING.get(node.store.alias)
             other != null -> Texts.OTHER_ON.get(OmPluginManager.installedPlugins().firstOrNull { it.manifest.id == other }?.manifest?.name ?: other)
             else -> status.error ?: Texts.RECEIVE_OFF.get()
         }
+        host.view(views.self(node.store.alias, Discovery.ownAddresses().joinToString("\n") { it.hostAddress.orEmpty() }, isOn))
         host.view(views.card(views.switch(Views.Icon.DOWN, Texts.RECEIVE.get(), detail, isOn) { turn(it) }))
+        showTransfers(false)
     }
 
     private fun turn(isOn: Boolean) {
         val current = OmPluginService.status.value?.pluginId
         if (isOn && current != null && current != LocalSendService.PLUGIN_ID) {
-            // The switch goes back.
-            shown = null
-            return show()
+            return redraw()
         }
         node.isReceiving = isOn
         if (isOn) {
@@ -224,8 +322,8 @@ class LocalSendScreen : PluginScreen {
         } else if (!node.isBusy) OmPluginService.stop(activity, LocalSendService.PLUGIN_ID) else changed()
     }
 
-    private fun showTransfers() {
-        val transfers = node.transfers
+    private fun showTransfers(isSending: Boolean) {
+        val transfers = node.transfers.filter { it.isSending == isSending }
         if (transfers.isEmpty()) return
         host.heading(Texts.TRANSFERS.get())
         val list = transfers.take(8).map { transfer ->
@@ -235,15 +333,14 @@ class LocalSendScreen : PluginScreen {
             update(transfer, row)
             row.view
         }
-        val folder = node.lastReceived.firstOrNull()
+        val last = if (isSending) null else node.lastReceived.firstOrNull()
         host.view(views.card(*list.toTypedArray()))
         if (transfers.any { it.isOver }) host.view(views.buttons(
             *listOfNotNull(
-                folder?.let { views.button(Views.Icon.FILES, it.name.take(40)) { host.show(it) } },
-                views.button(Views.Icon.CLOSE, Texts.CLEAR.get()) { node.clearTransfers() }
+                last?.let { views.button(Views.Icon.FILE, Texts.OPEN_LAST.get(it.name.take(40))) { host.show(it) } },
+                views.button(Views.Icon.CLOSE, Texts.CLEAR.get()) { node.clearTransfers(isSending) }
             ).toTypedArray()
         ))
-        main.removeCallbacks(tick)
         if (transfers.any { !it.isOver }) main.postDelayed(tick, 500)
     }
 
@@ -280,24 +377,40 @@ class LocalSendScreen : PluginScreen {
     }
 
     private fun writeText() = ask(Texts.TEXT.get(), chosen?.text.orEmpty(), isLong = true) {
-        if (it.isNotBlank()) chosen = Chosen(it.trim().lineSequence().first().take(60), listOf(Sender.message(it)), 0, it)
+        if (it.isNotBlank()) chosen = Chosen.text(it)
         show()
+    }
+
+    /** A text, or the files that another app copied. */
+    private fun paste() {
+        val clip = (activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
+        val items = if (clip == null) emptyList() else (0 until clip.itemCount).map { clip.getItemAt(it) }
+        val uris = items.mapNotNull { it.uri }
+        val text = items.mapNotNull { it.text }.joinToString("\n")
+        when {
+            uris.isNotEmpty() -> add { Chosen.uris(activity.contentResolver, uris) }
+            text.isNotBlank() -> {
+                chosen = Chosen.text(text)
+                show()
+            }
+            else -> host.toast(Texts.EMPTY_CLIPBOARD.get())
+        }
     }
 
     private fun askAddress() = ask(Texts.ADDRESS.get(), Discovery.ownAddresses().firstOrNull()?.hostAddress?.substringBeforeLast('.')?.plus(".").orEmpty()) { address ->
         node.find(address) { why -> if (isOpen) host.toast((Texts.NOBODY.get(address) + "\n" + why.take(120)).trim()) }
     }
 
-    private fun setFolder(path: String) {
-        val folder = File(path)
+    private fun setFolder(path: Path) {
+        val folder = File(path.toString())
         // It is made only if it is going to be used: what can be known now is whether it is possible.
         val existing = generateSequence(folder) { it.parentFile }.firstOrNull { it.exists() }
-        if (!folder.isAbsolute || existing?.isDirectory != true || !existing.canWrite()) return host.toast(Texts.BAD_FOLDER.get())
+        if (!path.isLinuxPath || !folder.isAbsolute || existing?.isDirectory != true || !existing.canWrite()) return host.toast(Texts.BAD_FOLDER.get())
         node.store.setFolder(folder.path)
         show()
     }
 
-    private fun ask(title: String, value: String, isLong: Boolean = false, onDone: (String) -> Unit) {
+    private fun ask(title: String, value: String, isLong: Boolean = false, onClosed: () -> Unit = {}, onDone: (String) -> Unit) {
         val edit = EditText(activity).apply {
             inputType = InputType.TYPE_CLASS_TEXT or if (isLong) InputType.TYPE_TEXT_FLAG_MULTI_LINE else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             if (isLong) maxLines = 8
@@ -311,12 +424,23 @@ class LocalSendScreen : PluginScreen {
         val dialog = MaterialAlertDialogBuilder(activity).setTitle(title).setView(frame)
             .setPositiveButton(android.R.string.ok) { _, _ -> if (isOpen) onDone(if (isLong) edit.text.toString() else edit.text.toString().trim()) }
             .setNegativeButton(android.R.string.cancel, null).show()
+        dialog.setOnDismissListener { if (isOpen) onClosed() }
         edit.requestFocus()
         dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
     }
 
     private companion object {
         const val NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS"
+        const val RECEIVE = 0
+        const val SEND = 1
+        const val SETTINGS = 2
+
+        // What stays when the phone is turned.
+        var current: LocalSendScreen? = null
         var chosen: Chosen? = null
+        var counting = 0
+        var tab = RECEIVE
+        /** The last one that came in and was shown. */
+        var followed: Transfer? = null
     }
 }

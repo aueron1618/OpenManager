@@ -32,6 +32,7 @@ import androidx.fragment.app.Fragment
 import me.zhanghai.android.files.BuildConfig
 import me.zhanghai.android.files.R
 import me.zhanghai.android.files.databinding.SettingsFragmentBinding
+import me.zhanghai.android.files.filelist.UiIconStyles
 import me.zhanghai.android.files.theme.custom.OpenManagerPalette
 
 class SettingsFragment : Fragment() {
@@ -184,7 +185,7 @@ class SettingsFragment : Fragment() {
             val icon = ImageView(ctx).apply {
                 val iconPx = (15f * density).toInt()
                 layoutParams = LinearLayout.LayoutParams(iconPx, iconPx)
-                setImageResource(spec.iconRes)
+                setImageResource(UiIconStyles.lineIcon(spec.iconRes, UiIconStyles.current) ?: spec.iconRes)
             }
             val label = TextView(ctx).apply {
                 layoutParams = LinearLayout.LayoutParams(
@@ -239,7 +240,8 @@ class SettingsFragment : Fragment() {
                     setStroke((1f * density).toInt().coerceAtLeast(1), palette.dividerLineColor)
                 }
             }
-            if (holder.spec.preserveOriginalColors) {
+            val isLine = UiIconStyles.lineIcon(holder.spec.iconRes, UiIconStyles.current) != null
+            if (holder.spec.preserveOriginalColors && !isLine) {
                 ImageViewCompat.setImageTintList(holder.icon, null)
             } else {
                 ImageViewCompat.setImageTintList(

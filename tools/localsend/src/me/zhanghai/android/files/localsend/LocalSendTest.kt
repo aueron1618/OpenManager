@@ -317,6 +317,34 @@ class LocalSendTest {
     }
 
     @Test
+    fun `an app in parts is sent as one file`() {
+        val parts = listOf("base.apk" to Random(2).nextBytes(300_001), "split_config.año.apk" to ByteArray(0), "split_config.arm64_v8a.apk" to "abc".toByteArray())
+            .map { (name, bytes) -> File(temporary.root, name).apply { writeBytes(bytes) } }
+        val item = Chosen.app("My: app 1.2", parts).items.single()
+        assertEquals("My_ app 1.2.apks", item.name)
+        assertEquals(Transfer.State.DONE, send(item).state)
+        val file = File(folder, item.name)
+        assertEquals(item.size, file.length())
+        java.util.zip.ZipFile(file).use { zip ->
+            assertEquals(parts.map { it.name }, zip.entries().toList().map { it.name })
+            for (part in parts) assertArrayEquals(part.readBytes(), zip.getInputStream(zip.getEntry(part.name)).readBytes())
+        }
+        java.util.zip.ZipInputStream(file.inputStream()).use { zip -> assertEquals(3, generateSequence { zip.nextEntry }.count()) }
+    }
+
+    @Test
+    fun `what is chosen is added, and a text goes alone`() {
+        val one = Chosen(listOf("a"), listOf(item("a", ByteArray(1))), 0)
+        val two = one + Chosen(listOf("b"), listOf(item("b/1", ByteArray(1)), item("b/2", ByteArray(1))), 1)
+        assertEquals("a (+1)", two.title)
+        assertEquals(3, two.items.size)
+        assertEquals(1, two.failed)
+        val text = Chosen.text(" hola\nadiós")
+        assertEquals("hola", (two + text).title)
+        assertEquals(1, (text + one).items.size)
+    }
+
+    @Test
     fun `the key is kept`() {
         val file = File(temporary.root, "key")
         val first = Identity.get(file)

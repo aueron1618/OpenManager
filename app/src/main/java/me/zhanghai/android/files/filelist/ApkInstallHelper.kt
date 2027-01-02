@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -131,6 +132,34 @@ object ApkInstallHelper {
     private fun playInstallerFlag(): String = installerPackage()?.let { "-i $it " } ?: ""
 
     /**
+     * The user of Android that OpenManager runs for. Without it `pm` installs for all of them: work
+     * profiles, second spaces and cloned apps too (#73).
+     */
+    private fun currentUser(): Int = android.os.Process.myUid() / 100_000
+
+    private fun userFlag(): String = "--user ${currentUser()} "
+
+    /** Runs [install], after asking when Settings say so and [installer] would not ask by itself. */
+    fun confirmInstall(context: Context, fileName: String, installer: Installer, install: () -> Unit) {
+        val name = when (installer) {
+            Installer.SHIZUKU -> "Shizuku"
+            Installer.ROOT -> "Root"
+            Installer.DHIZUKU -> "Dhizuku"
+            Installer.APP, Installer.SYSTEM -> null
+        }
+        if (name == null || !me.zhanghai.android.files.settings.Settings.DOUBLE_CONFIRMATION_APK.valueCompat) {
+            install()
+            return
+        }
+        MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.install)
+            .setMessage("$fileName\n\n$name")
+            .setPositiveButton(R.string.install) { _, _ -> install() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /**
      * Copies the APK to [tmp], where the system can read it, installs it with [installCmd] and
      * removes the copy, also when the installation fails. Exits with the code of the installation.
      */
@@ -181,7 +210,8 @@ object ApkInstallHelper {
         stagedFiles: List<Pair<String, Long>>,
         sdkInt: Int,
         asPlay: Boolean = false,
-        installer: String? = null
+        installer: String? = null,
+        user: Int? = null
     ): String {
         val escapedDir = stagingDir.escapeShellArg()
         if (stagedFiles.isEmpty()) {
@@ -191,7 +221,7 @@ object ApkInstallHelper {
         val grantPermFlag = if (sdkInt >= 23) " -g" else ""
         val bypassLowTargetFlag = if (sdkInt >= 34) " --bypass-low-target-sdk-block" else ""
         val installerName = validInstallerName(installer) ?: if (asPlay) "com.android.vending" else null
-        val flags = "-r -d -t$grantPermFlag$bypassLowTargetFlag${installerName?.let { " -i $it" } ?: ""}"
+        val flags = "-r -d -t$grantPermFlag$bypassLowTargetFlag${installerName?.let { " -i $it" } ?: ""}${user?.let { " --user $it" } ?: ""}"
 
         return buildString {
             append("CREATE_OUT=$(pm install-create ").append(flags).append(" 2>&1)\n")
@@ -253,22 +283,21 @@ object ApkInstallHelper {
     )
 
     /**
-     * Dhizuku or the app chosen in Settings; without them, Shizuku, then root, then the system: turning on only
-     * one of them in Settings puts it first.
+     * Dhizuku or the app chosen in Settings; without them, Shizuku, then root, then the system. The
+     * ones turned off in Settings are not used (#73).
      */
     internal fun chooseInstaller(
         hasShizuku: Boolean,
         hasRoot: Boolean,
-        prefersShizuku: Boolean,
-        prefersRoot: Boolean,
+        usesShizuku: Boolean,
+        usesRoot: Boolean,
         hasChosenApp: Boolean = false,
         hasChosenDhizuku: Boolean = false
     ): Installer = when {
         hasChosenDhizuku -> Installer.DHIZUKU
         hasChosenApp -> Installer.APP
-        hasRoot && prefersRoot && !prefersShizuku -> Installer.ROOT
-        hasShizuku -> Installer.SHIZUKU
-        hasRoot -> Installer.ROOT
+        hasShizuku && usesShizuku -> Installer.SHIZUKU
+        hasRoot && usesRoot -> Installer.ROOT
         else -> Installer.SYSTEM
     }
 
@@ -374,7 +403,8 @@ object ApkInstallHelper {
                 stagedFiles = stagedSizes,
                 sdkInt = Build.VERSION.SDK_INT,
                 asPlay = installAsPlay(),
-                installer = installerPackage()
+                installer = installerPackage(),
+                user = currentUser()
             )
             val fullScript = buildString {
                 append(copyCommands.joinToString(" && "))
@@ -420,7 +450,7 @@ object ApkInstallHelper {
         val grantPermFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) "-g " else ""
         val bypassLowTargetFlag = if (Build.VERSION.SDK_INT >= 34) "--bypass-low-target-sdk-block " else ""
         // Flags: -r (replace existing), -d (allow downgrade), -t (allow test packages), -g (grant permissions)
-        val installCmd = "pm install -r -d -t $grantPermFlag$bypassLowTargetFlag${playInstallerFlag()}${targetTmpPath.escapeShellArg()}"
+        val installCmd = "pm install -r -d -t $grantPermFlag$bypassLowTargetFlag${playInstallerFlag()}${userFlag()}${targetTmpPath.escapeShellArg()}"
 
         val script = forItself(context, apkFile, buildApkPmScript(apkFile.absolutePath, targetTmpPath, installCmd))
 
@@ -489,7 +519,7 @@ object ApkInstallHelper {
 
         val grantPermFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) "-g " else ""
         val bypassLowTargetFlag = if (Build.VERSION.SDK_INT >= 34) "--bypass-low-target-sdk-block " else ""
-        val installCmd = "pm install -r -d -t $grantPermFlag$bypassLowTargetFlag${playInstallerFlag()}${targetTmpPath.escapeShellArg()}"
+        val installCmd = "pm install -r -d -t $grantPermFlag$bypassLowTargetFlag${playInstallerFlag()}${userFlag()}${targetTmpPath.escapeShellArg()}"
 
         val script = forItself(context, apkFile, buildApkPmScript(apkFile.absolutePath, targetTmpPath, installCmd))
 

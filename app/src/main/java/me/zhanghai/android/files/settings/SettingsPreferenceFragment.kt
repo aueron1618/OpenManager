@@ -29,6 +29,7 @@ import me.zhanghai.android.files.compat.recreateCompat
 import me.zhanghai.android.files.filelist.ApkInstallerApps
 import me.zhanghai.android.files.filelist.DhizukuInstaller
 import me.zhanghai.android.files.file.formatBinaryFileSize
+import me.zhanghai.android.files.filelist.UiIconStyles
 import me.zhanghai.android.files.provider.root.DeadManProtectionManager
 import me.zhanghai.android.files.provider.root.DeadManProtectedRulesDialogFragment
 import me.zhanghai.android.files.provider.root.DfrootProtectedFilesDialogFragment
@@ -706,6 +707,11 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
         Settings.THEME_COLOR.observe(viewLifecycleOwner, this::onThemeColorChanged)
         val shownBackground = Settings.BACKGROUND_COLOR.valueCompat
         Settings.BACKGROUND_COLOR.observe(viewLifecycleOwner) { if (it != shownBackground) requireActivity().recreateCompat() }
+        // The style that leaves the icons without a tile also changes this screen.
+        val hidTiles = UiIconStyles.hidesTiles(UiIconStyles.current)
+        Settings.UI_ICON_STYLE.observe(viewLifecycleOwner) {
+            if (UiIconStyles.hidesTiles(UiIconStyles.parse(it)) != hidTiles) requireActivity().recreateCompat()
+        }
         Settings.MATERIAL_DESIGN_3.observe(viewLifecycleOwner, this::onMaterialDesign3Changed)
         Settings.NIGHT_MODE.observe(viewLifecycleOwner, this::onNightModeChanged)
         Settings.BLACK_NIGHT_MODE.observe(viewLifecycleOwner, this::onBlackNightModeChanged)

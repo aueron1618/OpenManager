@@ -38,7 +38,7 @@ object FileJobProgress {
         }
     }
 
-    /** How a job ended; [failed] when it threw. */
+    /** How a job ended; [failed] when it threw. Without [title] there is nothing more to tell. */
     data class Finished(
         val jobId: Int,
         val title: CharSequence?,
@@ -65,13 +65,13 @@ object FileJobProgress {
     }
 
     @Synchronized
-    fun finish(jobId: Int, failed: Boolean) {
+    fun finish(jobId: Int, failed: Boolean, saysItsResult: Boolean = false) {
         val last = _running.value[jobId]
         startTimes.remove(jobId)
         _running.value = _running.value - jobId
         if (last != null) {
             val now = System.currentTimeMillis()
-            _finished.value = Finished(jobId, last.title, failed, now, now - last.startedAtMs)
+            _finished.value = Finished(jobId, last.title.takeUnless { saysItsResult }, failed, now, now - last.startedAtMs)
         }
     }
 }

@@ -326,7 +326,7 @@ class MusicScreen : PluginScreen {
             place.clear()
             start(place)
             show()
-        })
+        }, Button(MusicIcon.OUT, MusicTexts.BACK.get()) { activity.finish() })
         val account = source.youTube.account
         if (!account.isIn) {
             rows += Row.Link(MusicIcon.PERSON, MusicTexts.SIGN_IN.get(), MusicTexts.SIGN_IN_D.get()) { askSignIn() }

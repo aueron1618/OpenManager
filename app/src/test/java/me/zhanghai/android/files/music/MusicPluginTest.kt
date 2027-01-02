@@ -37,6 +37,12 @@ class MusicPluginTest {
         {"title":{"runs":[{"text":"$title"}]}}},"contents":[${items.joinToString(",")}]}}"""
 
     @Test
+    fun `a country without YouTube Music is not said`() {
+        for (country in listOf("CN", "CU", "IR", "", "419")) assertEquals("US", YouTube.country(country))
+        for (country in listOf("US", "ES", "TW", "HK", "RU", "VN")) assertEquals(country, YouTube.country(country))
+    }
+
+    @Test
     fun `the quick picks are told from other songs in any language`() {
         val page = YouTubeParser.page(JSONObject("""{"contents":{"sectionListRenderer":{"contents":[
             ${carousel("Tendencias", row("t1", "Uno", run("A", "ARTIST")), row("t2", "Dos", run("B", "ARTIST")))},

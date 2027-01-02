@@ -15,6 +15,8 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import java8.nio.channels.SeekableByteChannel
+import me.zhanghai.android.files.provider.archive.isAboutPassword
+import me.zhanghai.android.libarchive.ArchiveException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -94,6 +96,20 @@ class SplitVolumesTest {
         val stream = SplitVolumes.ChannelInputStream(SplitVolumes.join(channels, false))
         assertEquals(ArchiveMagic.ZIP, stream.use { ArchiveMagic.read(it) })
         assertTrue(channels.all { it.closed })
+    }
+
+    @Test
+    fun encryptedRarHeaderIsRecognizedAcrossShortReads() {
+        // RAR5 signature, CRC field, then a header of type 4 (encrypted names).
+        val header = "Rar!\u001a\u0007\u0001\u0000".toByteArray() + ByteArray(4) + byteArrayOf(2, 4, 0)
+        val channels = cut(header, 1).map { MemoryChannel(it) }
+        SplitVolumes.join(channels, false).use { channel ->
+            assertEquals(ArchiveMagic.RAR5, ArchiveMagic.read(SplitVolumes.ChannelInputStream(channel)))
+            val error = assertThrows(ArchiveException::class.java) {
+                RarAccess.open(channel, SplitVolumes.placesOf(channel), emptyList(), null, isForData = false)
+            }
+            assertTrue(error.isAboutPassword)
+        }
     }
 
     @Test

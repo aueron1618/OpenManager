@@ -268,7 +268,17 @@ internal class YouTube(private val memory: Memory, val account: Account = Accoun
         private fun language() = Locale.getDefault().let { if (it.language == "zh") it.language + "-" + it.country.ifEmpty { "CN" } else it.language }
             .ifEmpty { "en" }.let { if (it == "in") "id" else it }
 
-        private fun country() = Locale.getDefault().country.takeIf { it.length == 2 } ?: "US"
+        /**
+         * The countries that YouTube Music takes. With another one, such as China, it answers HTTP 400
+         * to the lists and nothing to the radios, wherever the connection comes out.
+         */
+        private val COUNTRIES = ("AE AM AR AT AU AZ BA BD BE BG BH BO BR BY CA CH CL CO CR CY CZ DE DK DO DZ EC EE EG ES FI FR GB GE GH GR GT HK HN HR HU ID IE IL IN IQ IS IT JM JO JP KE KH KR KW KZ LA " +
+            "LB LI LK LT LU LV LY MA MD ME MK MT MX MY NG NI NL NO NP NZ OM PA PE PG PH PK PL PR PT PY QA RO RS RU SA SE SG SI SK SN SV TH TN TR TW TZ UA UG US UY VE VN YE ZA ZW").split(' ').toSet()
+
+        private fun country() = country(Locale.getDefault().country)
+
+        /** The one of the phone is only that of its language. */
+        fun country(ofPhone: String): String = if (ofPhone in COUNTRIES) ofPhone else "US"
 
         private fun post(url: String, context: JSONObject, body: JSONObject, headers: Map<String, String>): JSONObject {
             body.put("context", context)

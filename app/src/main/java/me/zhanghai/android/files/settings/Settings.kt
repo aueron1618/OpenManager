@@ -226,6 +226,11 @@ object Settings {
             OpenApkDefaultAction::class.java
         )
 
+    val DOUBLE_CONFIRMATION_APK: SettingLiveData<Boolean> = BooleanSettingLiveData(
+        R.string.pref_key_double_confirmation_apk,
+        R.bool.pref_default_value_double_confirmation_apk
+    )
+
     val USE_ROOT_INSTALL: SettingLiveData<Boolean> = BooleanSettingLiveData(
         R.string.pref_key_use_root_install,
         R.bool.pref_default_value_use_root_install
@@ -461,6 +466,18 @@ object Settings {
         BooleanSettingLiveData(
             R.string.pref_key_show_bookmarks_sidebar,
             R.bool.pref_default_value_show_bookmarks_sidebar
+        )
+
+    val SHOW_RECENT_FOLDERS_SIDEBAR: SettingLiveData<Boolean> =
+        BooleanSettingLiveData(
+            R.string.pref_key_show_recent_folders_sidebar,
+            R.bool.pref_default_value_show_recent_folders_sidebar
+        )
+
+    val SHOW_TOP_BACK_BUTTON: SettingLiveData<Boolean> =
+        BooleanSettingLiveData(
+            R.string.pref_key_show_top_back_button,
+            R.bool.pref_default_value_show_top_back_button
         )
 
     val SHOW_DUAL_APP_STORAGE: SettingLiveData<Boolean> =

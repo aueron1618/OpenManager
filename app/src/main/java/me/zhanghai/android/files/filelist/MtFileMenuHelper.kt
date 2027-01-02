@@ -39,7 +39,6 @@ import me.zhanghai.android.files.extensions.OmRunnerKind
 import me.zhanghai.android.files.file.FileItem
 import me.zhanghai.android.files.file.fileSize
 import me.zhanghai.android.files.file.formatMtDate
-import me.zhanghai.android.files.file.formatSelectionSize
 import me.zhanghai.android.files.fileproperties.SelectionPropertiesDialogFragment
 import me.zhanghai.android.files.linux.OmToolUi
 import me.zhanghai.android.files.provider.archive.isArchivePath
@@ -131,9 +130,7 @@ object MtFileMenuHelper {
                     if (dateStr.isNotEmpty()) "$sizeStr • $dateStr" else sizeStr
                 }
             } else {
-                // Folders' own entry size is not their size: they are counted instead, as in the bar.
-                val sizeStr = formatSelectionSize(context, targetFiles)
-                context.getString(R.string.om_size_items_selected, sizeStr, targetFiles.size)
+                selectedSizeText(tvFileDetails, targetFiles)
             }
         }
 
@@ -389,6 +386,21 @@ object MtFileMenuHelper {
      * One row per terminal action of the enabled plugins for this kind of file ("Run Python" on a
      * .py), above the usual ones. Without any, the menu gets no extra view.
      */
+    /** "1.20 GB · 4 folders": what the folders hold comes in [view] as it is measured, until the menu closes. */
+    private fun selectedSizeText(view: TextView, files: Collection<FileItem>): String {
+        val context = view.context
+        lateinit var size: SelectionSize
+        fun text(): String = context.getString(
+            R.string.om_size_items_selected, SelectionSize.format(context, size.totalOf(files)), files.size
+        )
+        size = SelectionSize { view.text = text() }
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) = size.cancel()
+        })
+        return text()
+    }
+
     private fun addPluginActions(
         fragment: FileListFragment,
         file: FileItem?,

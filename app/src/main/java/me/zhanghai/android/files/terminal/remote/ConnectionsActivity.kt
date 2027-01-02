@@ -33,6 +33,7 @@ import com.google.android.material.floatingactionbutton.FloatingActionButton
 import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.AppActivity
 import me.zhanghai.android.files.filelist.FileListActivity
+import me.zhanghai.android.files.filelist.UiIconStyles
 import me.zhanghai.android.files.ftpserver.FtpServerActivity
 import me.zhanghai.android.files.webaccess.WebAccessActivity
 import me.zhanghai.android.files.settings.Settings
@@ -407,12 +408,14 @@ class ConnectionsActivity : AppActivity() {
             Intent(context, ConnectionsActivity::class.java).putExtra(EXTRA_OPEN_ADD, openAdd)
 
         private fun applyType(tile: View, icon: ImageView, type: ConnectionType) {
-            tile.background = GradientDrawable().apply {
+            val style = UiIconStyles.current
+            val isBare = UiIconStyles.hidesTiles(style)
+            tile.background = if (isBare) null else GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 14f * tile.resources.displayMetrics.density
                 setColor(type.color and 0x00FFFFFF or 0x2E000000)
             }
-            icon.setImageResource(type.iconRes)
+            icon.setImageResource(UiIconStyles.lineIcon(type.iconRes, style) ?: type.iconRes)
             icon.imageTintList = ColorStateList.valueOf(type.color)
         }
 

@@ -60,7 +60,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.zhanghai.android.files.file.formatBinaryFileSize
-import me.zhanghai.android.files.file.formatSelectionSize
 import me.zhanghai.android.files.provider.common.createDirectories
 import me.zhanghai.android.files.provider.common.exists
 import me.zhanghai.android.files.provider.common.isDirectory
@@ -289,6 +288,10 @@ open class FileListActivity : AppActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        if (savedInstanceState == null && forwardFileOfOtherApp(intent)) {
+            finish()
+            return
+        }
         if (savedInstanceState == null && moveToOwnTask()) return
 
         setContentView(R.layout.file_list_activity)
@@ -525,6 +528,7 @@ open class FileListActivity : AppActivity() {
 
     override fun onDestroy() {
         jobRecheckHandler.removeCallbacks(jobRecheck)
+        selectionSize.cancel()
         // Leaving the explorer: its VPS file connections go too (a terminal keeps its own SSH).
         if (isFinishing && !isChangingConfigurations) {
             listOfNotNull(
@@ -604,8 +608,29 @@ open class FileListActivity : AppActivity() {
         }
     }
 
+    /**
+     * An app that does not say what the file is that it opens gets here as well, as if it was a folder,
+     * and its address cannot be listed (#70): what opens files takes care of it.
+     */
+    private fun forwardFileOfOtherApp(intent: Intent): Boolean {
+        if (!SmartOpenActivity.isAddressOfOtherApp(intent)) return false
+        startActivitySafe(
+            Intent(intent).setClass(this, SmartOpenActivity::class.java).apply {
+                // Only what allows to read it: the task is the one of this screen.
+                flags = intent.flags and
+                    (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                // It is still the other app that opens it.
+                if (!hasExtra(Intent.EXTRA_REFERRER)) {
+                    putExtra(Intent.EXTRA_REFERRER, referrer ?: android.net.Uri.parse("android-app://unknown"))
+                }
+            }
+        )
+        return true
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (forwardFileOfOtherApp(intent)) return
         setIntent(intent)
         handleDemoIntent(intent)
         handleApktoolIntent(intent)
@@ -2478,7 +2503,11 @@ open class FileListActivity : AppActivity() {
         if (!::fragmentA.isInitialized || !::fragmentB.isInitialized || !activeFragment.isAdded) return
         activeFragment.recordPendingVisit()
         val current = runCatching { activeFragment.currentPath }.getOrNull()
-        val folders = RecentFolders.paths.filter { it != current }.take(MAX_DRAWER_RECENTS)
+        val folders = if (Settings.SHOW_RECENT_FOLDERS_SIDEBAR.valueCompat) {
+            RecentFolders.paths.filter { it != current }.take(MAX_DRAWER_RECENTS)
+        } else {
+            emptyList()
+        }
         val folded = androidx.preference.PreferenceManager.getDefaultSharedPreferences(this)
             .getBoolean(KEY_DRAWER_RECENTS_FOLDED, true)
         findViewById<View>(R.id.tvDrawerRecentsHeader)?.isVisible = folders.isNotEmpty()
@@ -2536,6 +2565,7 @@ open class FileListActivity : AppActivity() {
         Settings.BOOKMARK_DIRECTORIES.observe(this) { refreshCustomStoragesList() }
         Settings.SHOW_BOOKMARKS_SIDEBAR.observe(this) { refreshCustomStoragesList() }
         Settings.SHOW_DUAL_APP_STORAGE.observe(this) { refreshCustomStoragesList() }
+        Settings.SHOW_TOP_BACK_BUTTON.observe(this) { updateMainToolbarNavigationIcon() }
     }
 
     /** Where the space goes in [path], the internal storage by default (#46). */
@@ -3017,7 +3047,10 @@ open class FileListActivity : AppActivity() {
     /** While files are selected the subtitle shows "Selected: n / m"; folder stats must not replace it. */
     private fun keepSelectionSubtitle(): Boolean {
         val count = activeFragment.selectedFiles.size
-        if (count == 0) return false
+        if (count == 0) {
+            selectionSize.cancel()
+            return false
+        }
         updateSelectionButtons(count)
         return true
     }
@@ -3086,18 +3119,32 @@ open class FileListActivity : AppActivity() {
         TooltipCompat.setTooltipText(btnDeleteSelection, getString(R.string.om_action_delete_selected))
         TooltipCompat.setTooltipText(btnMoreSelection, getString(R.string.om_more_options))
 
-        val totalSelectable = activeFragment.selectableItemCount
+        showSelectionStats(count)
+    }
+
+    /** "Selected: N / M · 1.20 GB · 4 folders": the size grows as the folders are measured. */
+    private fun showSelectionStats(count: Int) {
         val disk = getDiskStats()
-        val selected = getString(R.string.om_selected_stats_format, count, totalSelectable) +
-            " · " + selectionSizeText()
+        val size = SelectionSize.format(this, selectionSize.totalOf(activeFragment.selectedFiles))
+        val selected = getString(R.string.om_selected_stats_format, count, activeFragment.selectableItemCount) + " · " + size
         tvStatsSubtitle.text = if (disk.isNotEmpty()) "$selected  $disk" else selected
     }
 
-    /**
-     * Total size of the selected files, as the bar shows it next to "Selected: N / M". Folders are
-     * counted, not walked (that can take minutes on a big tree): "12 MB + 2 folders".
-     */
-    private fun selectionSizeText(): String = formatSelectionSize(this, activeFragment.selectedFiles)
+    // Many small folders are measured at once: the text changes at most ten times a second.
+    private val selectionSize by lazy {
+        SelectionSize {
+            if (!isSelectionSizeDue) {
+                isSelectionSizeDue = true
+                tvStatsSubtitle.postDelayed(showSelectionSize, 100)
+            }
+        }
+    }
+    private var isSelectionSizeDue = false
+    private val showSelectionSize = Runnable {
+        isSelectionSizeDue = false
+        val count = activeFragment.selectedFiles.size
+        if (count > 0 && !activeFragment.isPicking) showSelectionStats(count)
+    }
 
     /** In a short landscape window (a phone on its side) the bars are lower, for more file rows. */
     private val barHeightPx: Int by lazy {
@@ -4265,7 +4312,7 @@ open class FileListActivity : AppActivity() {
         val canNavigateUp = try { activeFragment.canNavigateUp } catch (e: Exception) { false }
 
         if (::btnMainBack.isInitialized) {
-            btnMainBack.visibility = if (!isSelection && canNavigateUp) View.VISIBLE else View.GONE
+            btnMainBack.isVisible = !isSelection && canNavigateUp && Settings.SHOW_TOP_BACK_BUTTON.valueCompat
         }
         updateForwardButton()
 
@@ -4704,6 +4751,7 @@ open class FileListActivity : AppActivity() {
                     bottomBarSelection.visibility = View.VISIBLE
                     updateSelectionButtons(count)
                 } else {
+                    selectionSize.cancel()
                     bottomBarNormal.visibility = View.VISIBLE
                     bottomBarSelection.visibility = View.GONE
                     updateTopBarInfo()
